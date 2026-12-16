@@ -120,42 +120,52 @@ need BoringSSL, a C build, and are not used.
 
 ```
 $CRAWLER_OUTPUT/
-  latest                      name of the newest dump
+  latest                  name of the newest dump
   crawl-2026-12-16/
-    manifest.json
-    author-000.jsonl.gz
-    book-000.jsonl.gz
-    book-001.jsonl.gz
-    series-000.jsonl.gz
+    manifest.json         release, counts, every file with size and sha256
+    facts.bin.000         indexed binary database in 256 MiB parts
+    facts-000.jsonl.zst   the same as JSON lines, one entity per line
 ```
 
-A dump is written to a hidden directory and renamed into place when complete. Files are
-at most 256 MiB and split into numbered parts. `manifest.json`:
+A dump is written to a hidden directory and renamed into place when complete. Every fact
+keeps its provenance (site, the site's id, URL, fetch time) and `sites`, the number of sites
+that agree on it for the same target. `facts.bin` is sorted by catalogue target and indexed
+by catalogue id and by site id; a lookup takes about 30 µs on a memory mapped file. The
+layout, byte by byte, is in [docs/format.md](docs/format.md). Look up the newest dump with
 
-```json
-{
-  "format": 1,
-  "created": 1797437760,
-  "catalogue": "2026-12-13-4",
-  "files": [
-    {"name": "book-000.jsonl.gz", "kind": "book", "records": 1200, "size": 81234,
-     "sha256": "…"}
-  ]
-}
+```sh
+crawler lookup book:123          # by catalogue work (author:…, series:…)
+crawler lookup isfdb:book:4242   # by site id
 ```
 
-Each line is one entity found on one site for one catalogue target:
+A JSON line:
 
 ```json
-{"site": "isfdb", "id": "4242", "url": "https://www.isfdb.org/cgi-bin/title.cgi?4242",
+{"site": "isfdb", "kind": "book", "id": "4242",
+ "url": "https://www.isfdb.org/cgi-bin/title.cgi?4242",
  "target": "book:123", "fetched": 1797437760,
- "facts": [{"field": "series", "value": "Orchards", "detail": "55"},
-           {"field": "award", "value": "Lantern Prize", "detail": "won 1988"}]}
+ "facts": [{"field": "series", "value": "Orchards", "detail": "55", "sites": 1},
+           {"field": "award", "value": "Lantern Prize", "detail": "won 1988", "sites": 2}]}
 ```
 
 `target` is the catalogue work (`book:<work>`) or author (`author:<number>`) the page
 was reached from. `detail` holds the qualifier of a fact: a site's id for a linked
 entity, a language, a position or an award result.
+
+Measured on generated data (1 million targets, 2.5 million entities, 20 million facts;
+1.44 GB of plain JSON lines), one core:
+
+| Format | Size | Build | Lookup by id |
+| --- | --- | --- | --- |
+| `facts.bin` (zstd 9, 64 KiB blocks, indexes) | 112 MB (66 MB data, 46 MB index) | 22 s with the JSON lines | 30 µs |
+| JSON lines, zstd 9 | 73 MB | in the above | full scan, 0.7 s |
+| JSON lines, gzip 6 | 90 MB | 9 s from plain JSON | full scan |
+| Parquet, zstd (pyarrow, 8192 rows per group) | 65 MB | 36 s | 140 ms with a filter |
+| SQLite, indexed | 1.12 GB in 5 parts | 48 s | 38 µs, but parts must be joined first |
+
+`facts.bin` gives SQLite's lookup speed at a tenth of its size and needs no library beyond
+zstd; the JSON lines are what most open data users want. Run the benchmark with
+`cargo test --release benchmark -- --ignored --nocapture`.
 
 ## Run
 
@@ -165,6 +175,7 @@ cargo build --release
 ./target/release/crawler seed    # download the catalogue if changed and fill the queue
 ./target/release/crawler run     # crawl the queue
 ./target/release/crawler dump    # write a dump now
+./target/release/crawler lookup book:123   # read the newest dump
 ```
 
 Releases attach a static `x86_64-unknown-linux-musl` binary that runs on Alpine Linux.

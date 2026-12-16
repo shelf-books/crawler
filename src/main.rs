@@ -3,6 +3,7 @@ mod catalogue;
 mod crawl;
 mod dump;
 mod fetch;
+mod reader;
 mod schedule;
 mod sites;
 
@@ -165,12 +166,21 @@ impl Service {
 #[tokio::main]
 async fn main() {
     let command = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
+    if command == "lookup" {
+        let query = std::env::args().nth(2).unwrap_or_default();
+        let output = PathBuf::from(setting("OUTPUT", "dumps"));
+        match reader::lookup(&output, &query) {
+            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+            Err(error) => eprintln!("lookup failed: {error}"),
+        }
+        return;
+    }
     let service = Service::new();
     match command.as_str() {
         "serve" => service.serve().await,
         "seed" => service.seed().await,
         "run" => service.run().await,
         "dump" => service.dump().await,
-        _ => eprintln!("usage: crawler [serve | seed | run | dump]"),
+        _ => eprintln!("usage: crawler [serve | seed | run | dump | lookup <query>]"),
     }
 }
