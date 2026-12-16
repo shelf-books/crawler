@@ -1,0 +1,518 @@
+use crate::browser::Browser;
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use hickory_resolver::TokioResolver;
+use hickory_resolver::config::ServerOrderingStrategy;
+use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
+use reqwest::{Client, Response, StatusCode, Url};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const AGENT: &str = concat!(
+    "shelf-crawler/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/shelf-books/crawler)"
+);
+const MIN_DELAY: Duration = Duration::from_secs(1);
+const MAX_DELAY: Duration = Duration::from_secs(30);
+const FRESH: i64 = 30 * 86400;
+const MAX_BYTES: usize = 4 << 20;
+const THIN_PAGE: usize = 600;
+const RESOLVERS_USED: usize = 6;
+
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Robots {
+    pub disallowed: Vec<String>,
+    pub delay: Duration,
+}
+
+struct Cached {
+    body: String,
+    etag: String,
+    modified: String,
+    fetched: i64,
+}
+
+pub struct Fetcher {
+    client: Client,
+    hosts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Instant>>>>,
+    robots: Mutex<HashMap<String, Robots>>,
+    cache: Mutex<Connection>,
+    browser_program: String,
+    browser: Mutex<Option<Arc<Browser>>>,
+}
+
+pub fn now() -> i64 {
+    let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    elapsed.map_or(0, |time| time.as_secs() as i64)
+}
+
+pub fn host(url: &str) -> String {
+    let parsed = Url::parse(url).ok();
+    parsed
+        .and_then(|url| url.host_str().map(String::from))
+        .unwrap_or_default()
+}
+
+pub fn fetchable(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    let public_name = |name: &str| {
+        name.contains('.')
+            && ![".local", ".internal", ".localhost", ".lan", ".home"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+    };
+    matches!(parsed.scheme(), "https" | "http")
+        && parsed.port().is_none()
+        && matches!(parsed.host(), Some(url::Host::Domain(name)) if public_name(name))
+}
+
+pub fn is_public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => {
+            let [first, second, ..] = ip.octets();
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || first == 0
+                || first >= 240
+                || (first == 100 && (64..128).contains(&second)))
+        }
+        IpAddr::V6(ip) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(mapped));
+            }
+            let first = ip.segments()[0];
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || first == 0x2001 && ip.segments()[1] == 0xdb8)
+        }
+    }
+}
+
+pub fn resolver_addresses(text: &str) -> Vec<IpAddr> {
+    let lines = text
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or("").trim());
+    lines.filter_map(|line| line.parse().ok()).collect()
+}
+
+struct PublicResolver {
+    resolver: Option<TokioResolver>,
+}
+
+impl PublicResolver {
+    fn new(resolvers_file: &str) -> PublicResolver {
+        if resolvers_file.is_empty() {
+            return PublicResolver { resolver: None };
+        }
+        let text = std::fs::read_to_string(resolvers_file).expect("read resolvers file");
+        let mut addresses = resolver_addresses(&text);
+        assert!(
+            !addresses.is_empty(),
+            "no resolver addresses in {resolvers_file}"
+        );
+        let start = std::process::id() as usize % addresses.len();
+        addresses.rotate_left(start);
+        let servers = addresses.into_iter().take(RESOLVERS_USED);
+        let config = ResolverConfig::from_name_servers(
+            servers.map(NameServerConfig::udp_and_tcp).collect(),
+        );
+        let mut options = ResolverOpts::default();
+        options.server_ordering_strategy = ServerOrderingStrategy::RoundRobin;
+        options.try_tcp_on_error = true;
+        options.cache_size = 4096;
+        options.negative_min_ttl = Some(Duration::from_secs(300));
+        let builder =
+            TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
+        let resolver = builder.with_options(options).build().expect("dns resolver");
+        PublicResolver {
+            resolver: Some(resolver),
+        }
+    }
+
+    async fn lookup(&self, name: &str) -> std::io::Result<Vec<IpAddr>> {
+        let Some(resolver) = &self.resolver else {
+            let found = tokio::net::lookup_host((name, 0)).await?;
+            return Ok(found.map(|address| address.ip()).collect());
+        };
+        let found = resolver
+            .lookup_ip(name)
+            .await
+            .map_err(std::io::Error::other)?;
+        Ok(found.iter().collect())
+    }
+}
+
+impl Resolve for PublicResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let resolver = PublicResolver {
+            resolver: self.resolver.clone(),
+        };
+        Box::pin(async move {
+            let found = resolver.lookup(name.as_str()).await?;
+            let public: Vec<SocketAddr> = found
+                .into_iter()
+                .filter(|address| is_public(*address))
+                .map(|address| SocketAddr::new(address, 0))
+                .collect();
+            if public.is_empty() {
+                return Err("no public address".into());
+            }
+            Ok(Box::new(public.into_iter()) as Addrs)
+        })
+    }
+}
+
+impl Fetcher {
+    pub fn new(database: &str, browser_program: &str, resolvers_file: &str) -> Fetcher {
+        let client = Client::builder()
+            .user_agent(AGENT)
+            .dns_resolver(Arc::new(PublicResolver::new(resolvers_file)))
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let safe = fetchable(attempt.url().as_str());
+                if safe && attempt.previous().len() < 5 {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()
+            .expect("http client");
+        let cache = Connection::open(database).expect("open database");
+        cache
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 10000;
+                CREATE TABLE IF NOT EXISTS pages (
+                    url TEXT PRIMARY KEY, body BLOB NOT NULL, etag TEXT NOT NULL,
+                    modified TEXT NOT NULL, fetched INTEGER NOT NULL);",
+            )
+            .expect("pages table");
+        Fetcher {
+            client,
+            hosts: Mutex::default(),
+            robots: Mutex::default(),
+            cache: Mutex::new(cache),
+            browser_program: browser_program.into(),
+            browser: Mutex::default(),
+        }
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    pub async fn get(&self, url: &str) -> Option<String> {
+        if !fetchable(url) {
+            return None;
+        }
+        let cached = self.cached(url);
+        if let Some(cached) = cached
+            .as_ref()
+            .filter(|cached| now() - cached.fetched < FRESH)
+        {
+            return Some(cached.body.clone());
+        }
+        let slot = self.host_slot(&host(url));
+        let mut last = slot.lock().await;
+        let robots = self.robots(url).await;
+        if !allowed(&robots, url) {
+            return None;
+        }
+        let delay = robots.delay.clamp(MIN_DELAY, MAX_DELAY);
+        tokio::time::sleep_until((*last + delay).into()).await;
+        let body = self.fetch(url, cached).await;
+        *last = Instant::now();
+        body
+    }
+
+    async fn fetch(&self, url: &str, cached: Option<Cached>) -> Option<String> {
+        let mut request = self.client.get(url);
+        if let Some(cached) = &cached {
+            if !cached.etag.is_empty() {
+                request = request.header(IF_NONE_MATCH, &cached.etag);
+            }
+            if !cached.modified.is_empty() {
+                request = request.header(IF_MODIFIED_SINCE, &cached.modified);
+            }
+        }
+        let response = request.send().await.ok();
+        let status = response
+            .as_ref()
+            .map_or(0, |response| response.status().as_u16());
+        if let (304, Some(cached)) = (status, cached) {
+            self.store(url, &cached.body, &cached.etag, &cached.modified);
+            return Some(cached.body);
+        }
+        if matches!(status, 404 | 410) {
+            return None;
+        }
+        let header = |response: &Response, name| {
+            let value = response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok());
+            value.unwrap_or_default().to_string()
+        };
+        let (etag, modified) = response
+            .as_ref()
+            .map(|response| (header(response, ETAG), header(response, LAST_MODIFIED)))
+            .unwrap_or_default();
+        let body = match response {
+            Some(response) => read_text(response).await,
+            None => None,
+        };
+        let blocked = matches!(status, 0 | 202 | 403 | 429 | 503);
+        let body = match body.filter(|body| !blocked && body.len() > THIN_PAGE) {
+            Some(body) => body,
+            None => self
+                .rendered(url)
+                .await
+                .filter(|body| body.len() > THIN_PAGE)?,
+        };
+        self.store(url, &body, &etag, &modified);
+        Some(body)
+    }
+
+    fn host_slot(&self, host: &str) -> Arc<tokio::sync::Mutex<Instant>> {
+        let start = Instant::now()
+            .checked_sub(MAX_DELAY)
+            .unwrap_or_else(Instant::now);
+        let mut hosts = self.hosts.lock().unwrap();
+        let slot = hosts.entry(host.into());
+        slot.or_insert_with(|| Arc::new(tokio::sync::Mutex::new(start)))
+            .clone()
+    }
+
+    async fn robots(&self, url: &str) -> Robots {
+        let Ok(parsed) = Url::parse(url) else {
+            return Robots::default();
+        };
+        let origin = parsed.origin().ascii_serialization();
+        if let Some(robots) = self.robots.lock().unwrap().get(&origin) {
+            return robots.clone();
+        }
+        let response = self.client.get(format!("{origin}/robots.txt")).send().await;
+        let text = match response {
+            Ok(response) if response.status() == StatusCode::OK => {
+                read_text(response).await
+            }
+            _ => None,
+        };
+        let robots = parse_robots(&text.unwrap_or_default());
+        self.robots.lock().unwrap().insert(origin, robots.clone());
+        robots
+    }
+
+    fn browser(&self) -> Option<Arc<Browser>> {
+        if self.browser_program.is_empty() {
+            return None;
+        }
+        let mut browser = self.browser.lock().unwrap();
+        if let Some(running) = browser.as_ref().filter(|running| running.alive()) {
+            return Some(running.clone());
+        }
+        let profile = std::env::temp_dir().join("crawler-browser");
+        let launched =
+            Browser::launch(&self.browser_program, &profile.to_string_lossy(), AGENT)
+                .inspect_err(|error| eprintln!("browser unavailable: {error}"))
+                .ok()
+                .map(Arc::new);
+        browser.clone_from(&launched);
+        launched
+    }
+
+    async fn rendered(&self, url: &str) -> Option<String> {
+        let html = self.browser()?.html(url).await?;
+        Some(html.chars().take(MAX_BYTES).collect())
+    }
+
+    fn cached(&self, url: &str) -> Option<Cached> {
+        let cache = self.cache.lock().unwrap();
+        let row = cache
+            .query_row(
+                "SELECT body, etag, modified, fetched FROM pages WHERE url = ?",
+                [url],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                    ))
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        let mut body = String::new();
+        GzDecoder::new(row.0.as_slice())
+            .read_to_string(&mut body)
+            .ok()?;
+        Some(Cached {
+            body,
+            etag: row.1,
+            modified: row.2,
+            fetched: row.3,
+        })
+    }
+
+    fn store(&self, url: &str, body: &str, etag: &str, modified: &str) {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        let compressed = encoder
+            .write_all(body.as_bytes())
+            .and_then(|_| encoder.finish());
+        let Ok(compressed) = compressed else { return };
+        let _ = self.cache.lock().unwrap().execute(
+            "INSERT OR REPLACE INTO pages VALUES (?, ?, ?, ?, ?)",
+            params![url, compressed, etag, modified, now()],
+        );
+    }
+}
+
+async fn read_text(mut response: Response) -> Option<String> {
+    let response_ok = response.status().is_success();
+    let content_type = response.headers().get("content-type");
+    let content_type = content_type
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("text");
+    let textual = ["html", "text", "json", "xml"]
+        .iter()
+        .any(|kind| content_type.contains(kind));
+    if !response_ok || !textual {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() >= MAX_BYTES {
+            bytes.truncate(MAX_BYTES);
+            break;
+        }
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn allowed(robots: &Robots, url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    let query = parsed
+        .query()
+        .map(|query| format!("?{query}"))
+        .unwrap_or_default();
+    let path = format!("{}{query}", parsed.path());
+    !robots.disallowed.iter().any(|rule| blocks(rule, &path))
+}
+
+pub fn parse_robots(text: &str) -> Robots {
+    let mut robots = Robots::default();
+    let mut applies = false;
+    let mut in_agents = false;
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let (key, value) = (key.trim().to_ascii_lowercase(), value.trim());
+        if key == "user-agent" {
+            let matches = value == "*" || value.eq_ignore_ascii_case("shelf-crawler");
+            applies = matches || (in_agents && applies);
+            in_agents = true;
+            continue;
+        }
+        in_agents = false;
+        if !applies {
+            continue;
+        }
+        if key == "disallow" && !value.is_empty() {
+            robots.disallowed.push(value.to_string());
+        }
+        if let ("crawl-delay", Ok(seconds)) = (key.as_str(), value.parse::<f64>()) {
+            robots.delay = Duration::from_secs_f64(seconds.clamp(0.0, 3600.0));
+        }
+    }
+    robots
+}
+
+pub fn blocks(rule: &str, path: &str) -> bool {
+    let (rule, anchored) = rule
+        .strip_suffix('$')
+        .map_or((rule, false), |rule| (rule, true));
+    let mut parts = rule.split('*');
+    let Some(mut rest) = path.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    for part in parts {
+        let Some(found) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[found + part.len()..];
+    }
+    !anchored || rest.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_robots_rules_for_everyone_and_us() {
+        let robots = parse_robots(
+            "User-agent: other\nDisallow: /\n\nUser-agent: *\nUser-agent: shelf-crawler\n\
+             Disallow: /search\nDisallow: /*.pdf$\nCrawl-delay: 5\n",
+        );
+        assert_eq!(robots.disallowed, ["/search", "/*.pdf$"]);
+        assert_eq!(robots.delay, Duration::from_secs(5));
+        assert!(!allowed(&robots, "https://example.org/search?q=x"));
+        assert!(!allowed(&robots, "https://example.org/files/a.pdf"));
+        assert!(allowed(&robots, "https://example.org/files/a.pdf.html"));
+        assert!(allowed(&robots, "https://example.org/book/show/1"));
+    }
+
+    #[test]
+    fn allows_only_public_hosts() {
+        assert!(fetchable("https://www.example.org/book/1"));
+        assert!(!fetchable("https://localhost/x"));
+        assert!(!fetchable("https://printer.local/x"));
+        assert!(!fetchable("https://127.0.0.1/x"));
+        assert!(!fetchable("https://example.org:8080/x"));
+        assert!(!fetchable("file:///etc/passwd"));
+        assert!(is_public("93.184.216.34".parse().unwrap()));
+        for private in [
+            "10.0.0.1",
+            "192.168.1.1",
+            "100.64.0.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+        ] {
+            assert!(!is_public(private.parse().unwrap()), "{private}");
+        }
+    }
+
+    #[test]
+    fn reads_resolver_list() {
+        let text = "# public resolvers\n\n192.0.2.53\n2001:db8::53 # second\nnot an ip\n";
+        let addresses = resolver_addresses(text);
+        assert_eq!(addresses.len(), 2);
+    }
+}

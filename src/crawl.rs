@@ -1,0 +1,89 @@
+use crate::fetch::{Fetcher, now};
+use crate::sites::{self, Entity, Site, Target};
+use rusqlite::{Connection, params};
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+const ROUNDS: usize = 3;
+
+const SCHEMA: &str = "
+PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 10000;
+CREATE TABLE IF NOT EXISTS records (
+    site TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, url TEXT NOT NULL,
+    target TEXT NOT NULL, facts TEXT NOT NULL, fetched INTEGER NOT NULL,
+    PRIMARY KEY (site, kind, id, target));
+";
+
+pub struct Crawler {
+    pub fetcher: Fetcher,
+    sites: Vec<Box<dyn Site>>,
+    records: Mutex<Connection>,
+}
+
+pub fn visits(sites: &[Box<dyn Site>], target: &Target) -> Vec<(usize, String)> {
+    let found = sites.iter().enumerate().flat_map(|(index, site)| {
+        site.urls(target).into_iter().map(move |url| (index, url))
+    });
+    found.collect()
+}
+
+impl Crawler {
+    pub fn new(database: &str, fetcher: Fetcher) -> Crawler {
+        let records = Connection::open(database).expect("open database");
+        records.execute_batch(SCHEMA).expect("records schema");
+        Crawler {
+            fetcher,
+            sites: sites::all(),
+            records: Mutex::new(records),
+        }
+    }
+
+    pub async fn run(&self, target: &Target) -> usize {
+        let mut target = target.clone();
+        let mut visited = HashSet::new();
+        let mut saved = 0;
+        for _ in 0..ROUNDS {
+            let mut planned = visits(&self.sites, &target);
+            planned.retain(|(_, url)| visited.insert(url.clone()));
+            if planned.is_empty() {
+                break;
+            }
+            let pages = planned.iter().map(|(site, url)| async move {
+                (*site, url, self.fetcher.get(url).await)
+            });
+            for (site, url, body) in futures::future::join_all(pages).await {
+                let Some(body) = body else { continue };
+                let page = self.sites[site].parse(url, &body);
+                saved += self.save(self.sites[site].name(), &target, &page.entities);
+                for link in page.links {
+                    if !target.links.contains(&link) {
+                        target.links.push(link);
+                    }
+                }
+            }
+        }
+        saved
+    }
+
+    fn save(&self, site: &str, target: &Target, entities: &[Entity]) -> usize {
+        let reference = format!("{}:{}", target.kind.name(), target.id);
+        let records = self.records.lock().unwrap();
+        let useful = entities.iter().filter(|entity| !entity.id.is_empty());
+        let useful = useful.filter(|entity| !entity.facts.is_empty());
+        useful
+            .filter(|entity| {
+                let facts = serde_json::to_string(&entity.facts).expect("facts json");
+                let kind = entity.kind.name();
+                let values =
+                    params![site, kind, entity.id, entity.url, reference, facts, now()];
+                records
+                    .execute(
+                        "INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        values,
+                    )
+                    .is_ok()
+            })
+            .count()
+    }
+}

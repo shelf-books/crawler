@@ -1,0 +1,31 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CXX_x86_64_unknown_linux_musl: g++
+      - run: |
+          binary=target/x86_64-unknown-linux-musl/release/crawler
+          file "$binary" | grep -q "static"
+          cp "$binary" crawler-x86_64-linux-musl
+          sha256sum crawler-x86_64-linux-musl > crawler-x86_64-linux-musl.sha256
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes crawler-x86_64-linux-musl crawler-x86_64-linux-musl.sha256
+        env:
+          GH_TOKEN: ${{ github.token }}
