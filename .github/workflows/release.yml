@@ -20,7 +20,6 @@ jobs:
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
-          CXX_x86_64_unknown_linux_musl: g++
       - run: |
           binary=target/x86_64-unknown-linux-musl/release/crawler
           file "$binary" | grep -q "static"
