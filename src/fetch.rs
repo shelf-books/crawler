@@ -281,6 +281,14 @@ impl Fetcher {
         self.hosts.served()
     }
 
+    pub fn busy(&self, url: &str) -> bool {
+        if !self.hosts.busy(&host(url)) {
+            return false;
+        }
+        let fresh = |cached: Cached| now() - cached.fetched < FRESH;
+        !self.cached(url).is_some_and(fresh)
+    }
+
     pub async fn get(&self, url: &str) -> Option<Body> {
         if !fetchable(url) {
             return None;

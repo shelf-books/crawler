@@ -2,12 +2,15 @@ use crate::fetch::now;
 use crate::sites::Target;
 use rusqlite::{Connection, params};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 
 const RERUN_AFTER: i64 = 90 * 86400;
+const RETRY_PARTIAL: i64 = 86400;
+const MAX_WAITING: usize = 2;
 const CLAIM_BATCH: usize = 64;
 const MAX_BACKOFF: Duration = Duration::from_secs(600);
 const BREAK_AFTER: u32 = 6;
@@ -124,13 +127,17 @@ impl Queue {
         Ok(targets.collect())
     }
 
-    pub fn finish(&self, target: &Target) {
+    pub fn finish(&self, target: &Target, complete: bool) {
+        let done = match complete {
+            true => now(),
+            false => now() - RERUN_AFTER + RETRY_PARTIAL,
+        };
         let connection = self.connection.lock().unwrap();
         let update = connection.prepare_cached(
             "UPDATE queue SET claimed = 0, done = ? WHERE kind = ? AND id = ?",
         );
         let _ = update.and_then(|mut update| {
-            update.execute(params![now(), target.kind.name(), target.id])
+            update.execute(params![done, target.kind.name(), target.id])
         });
     }
 
@@ -176,6 +183,7 @@ struct HostState {
 #[derive(Default)]
 struct Host {
     turn: Arc<tokio::sync::Mutex<()>>,
+    waiting: AtomicUsize,
     state: Mutex<HostState>,
 }
 
@@ -200,7 +208,9 @@ impl Hosts {
         if host.closed() {
             return None;
         }
+        host.waiting.fetch_add(1, Ordering::Relaxed);
         let turn = host.turn.clone().lock_owned().await;
+        host.waiting.fetch_sub(1, Ordering::Relaxed);
         if host.closed() {
             return None;
         }
@@ -213,6 +223,14 @@ impl Hosts {
             delay,
             _turn: turn,
         })
+    }
+
+    pub fn busy(&self, name: &str) -> bool {
+        let hosts = self.0.lock().unwrap();
+        let waiting = hosts
+            .get(name)
+            .map(|host| host.waiting.load(Ordering::Relaxed));
+        waiting.is_some_and(|waiting| waiting >= MAX_WAITING)
     }
 
     pub fn served(&self) -> Vec<(String, u64)> {
@@ -295,13 +313,39 @@ mod tests {
         assert_eq!(seed(&queue, &targets), 2);
         let first = queue.claim().unwrap();
         assert_eq!(first.name, "First");
-        queue.finish(&first);
+        queue.finish(&first, true);
         assert_eq!(queue.claim().unwrap().name, "Second");
         assert!(queue.claim().is_none());
 
         assert_eq!(seed(&queue, &targets), 0);
         seed(&queue, &[(target(2, "First, revised"), 1)]);
         assert_eq!(queue.claim().unwrap().name, "First, revised");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reports_a_host_busy_when_its_line_is_long() {
+        let hosts = Arc::new(Hosts::default());
+        let first = hosts.turn("books.example.org", Duration::ZERO).await;
+        assert!(!hosts.busy("books.example.org"));
+        let waiters: Vec<_> = (0..MAX_WAITING)
+            .map(|_| {
+                let hosts = hosts.clone();
+                tokio::spawn(async move {
+                    hosts
+                        .turn("books.example.org", Duration::ZERO)
+                        .await
+                        .is_some()
+                })
+            })
+            .collect();
+        tokio::task::yield_now().await;
+        assert!(hosts.busy("books.example.org"));
+        assert!(!hosts.busy("other.example.org"));
+        drop(first);
+        for waiter in waiters {
+            assert!(waiter.await.unwrap());
+        }
+        assert!(!hosts.busy("books.example.org"));
     }
 
     #[tokio::test(start_paused = true)]

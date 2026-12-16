@@ -1,5 +1,7 @@
 use crate::fetch::{Fetcher, now};
 use crate::sites::{self, Entity, Site, Target};
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
 use rusqlite::{Connection, params};
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -44,23 +46,31 @@ impl Crawler {
         }
     }
 
-    pub async fn run(&self, target: &Target) -> usize {
+    pub async fn run(&self, target: &Target) -> (usize, bool) {
         let mut target = target.clone();
         let mut visited = HashSet::new();
         let mut saved = 0;
+        let mut complete = true;
         for _ in 0..ROUNDS {
             let mut planned = visits(&self.sites, &target);
             planned.retain(|(_, url)| visited.insert(url.clone()));
+            let busy = |(_, url): &(usize, String)| self.fetcher.busy(address(url));
+            complete &= !planned.iter().any(busy);
+            planned.retain(|visit| !busy(visit));
             if planned.is_empty() {
                 break;
             }
-            let pages = planned.iter().map(|(site, url)| async move {
-                let body = self.fetcher.get(address(url)).await?;
-                Some((*site, self.sites[*site].parse(url, &body)))
-            });
-            for (site, page) in
-                futures::future::join_all(pages).await.into_iter().flatten()
-            {
+            let mut pages: FuturesUnordered<_> = planned
+                .iter()
+                .map(|(site, url)| async move {
+                    let body = self.fetcher.get(address(url)).await?;
+                    Some((*site, self.sites[*site].parse(url, &body)))
+                })
+                .collect();
+            while let Some(found) = pages.next().await {
+                let Some((site, page)) = found else {
+                    continue;
+                };
                 saved += self.save(self.sites[site].name(), &target, &page.entities);
                 for link in page.links {
                     if !target.links.contains(&link) {
@@ -69,7 +79,7 @@ impl Crawler {
                 }
             }
         }
-        saved
+        (saved, complete)
     }
 
     fn save(&self, site: &str, target: &Target, entities: &[Entity]) -> usize {

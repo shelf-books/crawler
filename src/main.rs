@@ -104,8 +104,8 @@ impl Service {
                 tokio::time::sleep(IDLE).await;
                 continue;
             };
-            let saved = self.crawler.run(&target).await;
-            self.queue.finish(&target);
+            let (saved, complete) = self.crawler.run(&target).await;
+            self.queue.finish(&target, complete);
             if saved > 0 {
                 eprintln!(
                     "{} {} {}: {saved} records",
