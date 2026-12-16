@@ -40,6 +40,7 @@ const BROWSER_IDLE: Duration = Duration::from_secs(300);
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Robots {
     pub disallowed: Vec<String>,
+    pub allowed: Vec<String>,
     pub delay: Duration,
 }
 
@@ -521,7 +522,15 @@ fn allowed(robots: &Robots, url: &str) -> bool {
         .map(|query| format!("?{query}"))
         .unwrap_or_default();
     let path = format!("{}{query}", parsed.path());
-    !robots.disallowed.iter().any(|rule| blocks(rule, &path))
+    let longest = |rules: &[String]| {
+        let matching = rules.iter().filter(|rule| blocks(rule, &path));
+        matching.map(String::len).max()
+    };
+    match (longest(&robots.disallowed), longest(&robots.allowed)) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(disallow), Some(allow)) => allow >= disallow,
+    }
 }
 
 pub fn parse_robots(text: &str) -> Robots {
@@ -546,6 +555,9 @@ pub fn parse_robots(text: &str) -> Robots {
         }
         if key == "disallow" && !value.is_empty() {
             robots.disallowed.push(value.to_string());
+        }
+        if key == "allow" && !value.is_empty() {
+            robots.allowed.push(value.to_string());
         }
         if let ("crawl-delay", Ok(seconds)) = (key.as_str(), value.parse::<f64>()) {
             robots.delay = Duration::from_secs_f64(seconds.clamp(0.0, 3600.0));
@@ -587,6 +599,24 @@ mod tests {
         assert!(!allowed(&robots, "https://example.org/files/a.pdf"));
         assert!(allowed(&robots, "https://example.org/files/a.pdf.html"));
         assert!(allowed(&robots, "https://example.org/book/show/1"));
+    }
+
+    #[test]
+    fn lets_the_longest_rule_win() {
+        let robots = parse_robots(
+            "User-agent: *\nAllow: /work/*/t/\nDisallow: /work/\nDisallow: /work/77\n",
+        );
+        assert!(allowed(
+            &robots,
+            "https://example.org/work/12/t/Glass-Orchard"
+        ));
+        assert!(!allowed(&robots, "https://example.org/work/12"));
+        assert!(!allowed(
+            &robots,
+            "https://example.org/work/77/t/Glass-Orchard"
+        ));
+        let tie = parse_robots("User-agent: *\nAllow: /page\nDisallow: /page\n");
+        assert!(allowed(&tie, "https://example.org/page"));
     }
 
     #[test]

@@ -69,7 +69,8 @@ pub fn cloudflare_challenge(
     if mitigated == "challenge" {
         return true;
     }
-    server == "cloudflare" && matches!(status, 403 | 429 | 503) && challenged(body)
+    server == "cloudflare"
+        && (status == 403 || matches!(status, 429 | 503) && challenged(body))
 }
 
 pub fn challenged(html: &str) -> bool {
@@ -442,6 +443,8 @@ mod tests {
         assert!(cloudflare_challenge("", "cloudflare", 403, page));
         assert!(!cloudflare_challenge("", "cloudflare", 200, page));
         assert!(!cloudflare_challenge("", "nginx", 403, page));
+        assert!(cloudflare_challenge("", "cloudflare", 403, "Forbidden"));
+        assert!(!cloudflare_challenge("", "cloudflare", 503, "Busy"));
     }
 
     #[test]
