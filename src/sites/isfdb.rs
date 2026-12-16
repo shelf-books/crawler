@@ -47,7 +47,10 @@ impl Site for Isfdb {
 
 fn ends_field(element: ElementRef) -> bool {
     ["b", "br", "li"].contains(&element.value().name())
-        || element.value().classes().any(|class| class == "notes")
+        || element
+            .value()
+            .classes()
+            .any(|class| class == "notes" || class == "recordID")
 }
 
 fn fields(document: &Html) -> Vec<Field<'_>> {
@@ -277,6 +280,7 @@ mod tests {
     fn reads_title_page() {
         let html = r#"<div class="ContentBox"><ul>
             <li><b>Title:</b> The Glass Orchard
+              <span class="recordID"><b>Title Record # </b>4242</span>
             <li><b>Author:</b> <a href="https://www.isfdb.org/cgi-bin/ea.cgi?901">Mira
               Holloway</a>
             <li><b>Date:</b> 1987-03-00
@@ -296,6 +300,7 @@ mod tests {
         let page = Isfdb.parse("https://www.isfdb.org/cgi-bin/title.cgi?4242", html);
         let book = &page.entities[0];
         assert_eq!(book.id, "4242");
+        assert!(book.has("title", "The Glass Orchard", ""));
         assert!(book.has("author", "Mira Holloway", "901"));
         assert!(book.has("form", "novel", ""));
         assert!(book.has("series", "Orchards", "55"));
