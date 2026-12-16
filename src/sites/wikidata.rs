@@ -195,7 +195,8 @@ fn link(statement: &Statement) -> Option<String> {
     if FOLLOWED.contains(&snak.property.as_str()) && !snak.item.is_empty() {
         return Some(format!("wikidata:{}", snak.item));
     }
-    let (_, prefix) = LINKS.iter().find(|(known, _)| *known == snak.property)?;
+    let mut known = LINKS.iter().chain(&super::IDS);
+    let (_, prefix) = known.find(|(known, _)| *known == snak.property)?;
     Some(format!("{prefix}:{}", snak.value))
 }
 

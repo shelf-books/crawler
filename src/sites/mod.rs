@@ -1,7 +1,24 @@
+mod archive;
+mod awards;
+mod babelio;
+mod bookbrainz;
+mod databazeknih;
+mod douban;
 mod fantlab;
 pub mod fields;
 mod goodreads;
+mod goodreads_series;
 mod isfdb;
+mod isfdb_series;
+mod linked;
+mod literatura_lv;
+mod livelib;
+mod noosfere;
+mod runeberg;
+mod senscritique;
+mod sfadb;
+mod sfe;
+mod storygraph;
 mod wikidata;
 
 use scraper::{ElementRef, Selector};
@@ -113,8 +130,50 @@ pub fn all() -> Vec<Box<dyn Site>> {
         Box::new(goodreads::Goodreads),
         Box::new(isfdb::Isfdb),
         Box::new(fantlab::Fantlab),
+        Box::new(goodreads_series::GoodreadsSeries),
+        Box::new(isfdb_series::IsfdbSeries),
+        Box::new(sfadb::Sfadb),
+        Box::new(sfe::Sfe),
+        Box::new(awards::Awards),
+        Box::new(bookbrainz::Bookbrainz),
+        Box::new(archive::Archive),
+        Box::new(runeberg::Runeberg),
+        Box::new(babelio::Babelio),
+        Box::new(senscritique::Senscritique),
+        Box::new(noosfere::Noosfere),
+        Box::new(storygraph::Storygraph),
+        Box::new(livelib::Livelib),
+        Box::new(databazeknih::Databazeknih),
+        Box::new(literatura_lv::LiteraturaLv),
+        Box::new(douban::Douban),
     ]
 }
+
+pub const IDS: [(&str, &str); 23] = [
+    ("P166", "award"),
+    ("P1411", "nomination"),
+    ("P8504", "sfadb"),
+    ("P5357", "sfe"),
+    ("P7823", "bookbrainz-work"),
+    ("P2607", "bookbrainz-author"),
+    ("P12048", "bookbrainz-series"),
+    ("P724", "archive"),
+    ("P3154", "runeberg-author"),
+    ("P3631", "babelio-book"),
+    ("P3630", "babelio-author"),
+    ("P10100", "senscritique-work"),
+    ("P14412", "senscritique-person"),
+    ("P5571", "noosfere-book"),
+    ("P5570", "noosfere-author"),
+    ("P5792", "noosfere-series"),
+    ("P14959", "storygraph-book"),
+    ("P12430", "storygraph-author"),
+    ("P7836", "livelib-author"),
+    ("P10386", "databazeknih-work"),
+    ("P10387", "databazeknih-author"),
+    ("P11695", "literatura-lv"),
+    ("P10319", "douban-work"),
+];
 
 const LANGUAGES: [(&str, &str); 22] = [
     ("English", "en"),
