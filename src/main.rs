@@ -137,12 +137,12 @@ impl Service {
     }
 
     async fn page(self: &Arc<Service>, site: &str, url: &str) {
-        let Some(site) = sites::all().into_iter().find(|known| known.name() == site)
-        else {
-            return eprintln!("unknown site {site}");
-        };
         let Some(body) = self.crawler.fetcher.get(crawl::address(url)).await else {
             return eprintln!("no page at {url}");
+        };
+        let Some(site) = sites::all().into_iter().find(|known| known.name() == site)
+        else {
+            return println!("{body}");
         };
         let page = site.parse(url, &body);
         for entity in &page.entities {
@@ -205,7 +205,7 @@ async fn main() {
         }
         _ => eprintln!(concat!(
             "usage: crawler [serve | seed | run | dump | lookup <query> | ",
-            "page <site> <url>]"
+            "page <site | -> <url>]"
         )),
     }
 }

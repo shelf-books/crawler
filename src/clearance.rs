@@ -4,7 +4,7 @@ use reqwest::Client;
 use reqwest::header::{COOKIE, USER_AGENT};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -50,6 +50,7 @@ pub struct Clearances {
     database: Mutex<Connection>,
     memory: Mutex<HashMap<String, Clearance>>,
     strikes: Mutex<HashMap<String, u32>>,
+    protected: Mutex<HashSet<String>>,
     tab: tokio::sync::Mutex<Option<Tab>>,
 }
 
@@ -59,8 +60,16 @@ pub fn needed(host: &str) -> bool {
         .any(|name| host == *name || host.ends_with(&format!(".{name}")))
 }
 
-pub fn delay(host: &str) -> Duration {
-    if needed(host) { DELAY } else { Duration::ZERO }
+pub fn cloudflare_challenge(
+    mitigated: &str,
+    server: &str,
+    status: u16,
+    body: &str,
+) -> bool {
+    if mitigated == "challenge" {
+        return true;
+    }
+    server == "cloudflare" && matches!(status, 403 | 429 | 503) && challenged(body)
 }
 
 pub fn challenged(html: &str) -> bool {
@@ -276,16 +285,47 @@ impl Clearances {
                 "PRAGMA busy_timeout = 10000;
                 CREATE TABLE IF NOT EXISTS clearances (
                     host TEXT PRIMARY KEY, cookies TEXT NOT NULL, agent TEXT NOT NULL,
-                    expires INTEGER NOT NULL);",
+                    expires INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS protected (host TEXT PRIMARY KEY);",
             )
             .expect("clearances table");
+        let protected = connection
+            .prepare("SELECT host FROM protected")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<HashSet<String>, _>>()
+            })
+            .expect("protected hosts");
         Clearances {
             program: program.into(),
             database: Mutex::new(connection),
             memory: Mutex::default(),
             strikes: Mutex::default(),
+            protected: Mutex::new(protected),
             tab: tokio::sync::Mutex::default(),
         }
+    }
+
+    pub fn protects(&self, host: &str) -> bool {
+        needed(host) || self.protected.lock().unwrap().contains(host)
+    }
+
+    pub fn delay(&self, host: &str) -> Duration {
+        if self.protects(host) {
+            DELAY
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    pub fn protect(&self, host: &str) {
+        if !self.protected.lock().unwrap().insert(host.to_string()) {
+            return;
+        }
+        let database = self.database.lock().unwrap();
+        let insert = "INSERT OR IGNORE INTO protected (host) VALUES (?1)";
+        database.execute(insert, params![host]).ok();
     }
 
     pub async fn get(&self, client: &Client, url: &str) -> Option<String> {
@@ -369,9 +409,39 @@ mod tests {
     fn picks_hosts_and_detects_challenges() {
         assert!(needed("www.isfdb.org"));
         assert!(!needed("notisfdb.org"));
-        assert_eq!(delay("www.example.org"), Duration::ZERO);
         assert!(challenged("<html><title>Just a moment...</title></html>"));
         assert!(!challenged("<html><title>The Glass Orchard</title></html>"));
+    }
+
+    #[test]
+    fn remembers_hosts_that_answer_with_a_challenge() {
+        let database = std::env::temp_dir().join("crawler-protected-test.db");
+        std::fs::remove_file(&database).ok();
+        let path = database.to_str().unwrap();
+        let clearances = Clearances::new(path, "chromium");
+        assert_eq!(clearances.delay("books.example.org"), Duration::ZERO);
+        clearances.protect("books.example.org");
+        assert!(Clearances::new(path, "chromium").protects("books.example.org"));
+        assert_eq!(clearances.delay("books.example.org"), DELAY);
+        std::fs::remove_file(&database).ok();
+    }
+
+    #[test]
+    fn blocks_only_other_challenges() {
+        let aws = "<script>window.awsWafCookieDomainList = [];</script>";
+        assert!(crate::browser::challenge(aws));
+        assert!(!crate::browser::challenge(
+            "<title>Just a moment...</title>"
+        ));
+    }
+
+    #[test]
+    fn recognises_cloudflare_challenges() {
+        let page = "<html><title>Just a moment...</title></html>";
+        assert!(cloudflare_challenge("challenge", "", 403, ""));
+        assert!(cloudflare_challenge("", "cloudflare", 403, page));
+        assert!(!cloudflare_challenge("", "cloudflare", 200, page));
+        assert!(!cloudflare_challenge("", "nginx", 403, page));
     }
 
     #[test]

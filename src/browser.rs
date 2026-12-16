@@ -18,6 +18,16 @@ const BLOCKED: [&str; 14] = [
     "*.woff2", "*.ttf", "*.mp4", "*.webm", "*.mp3",
 ];
 
+const CHALLENGES: [&str; 3] = [
+    "awsWafCookieDomainList",
+    "AwsWafIntegration",
+    "captcha_container",
+];
+
+pub fn challenge(html: &str) -> bool {
+    CHALLENGES.iter().any(|marker| html.contains(marker))
+}
+
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
 pub struct Browser {
@@ -47,29 +57,12 @@ impl Browser {
         let mut command = Command::new(program);
         command
             .args([
-                "--headless",
+                "--headless=new",
                 "--remote-debugging-pipe",
-                "--no-sandbox",
-                "--disable-gpu",
-            ])
-            .args([
                 "--no-first-run",
-                "--disable-extensions",
-                "--disable-sync",
-                "--mute-audio",
             ])
-            .args(["--disable-background-networking", "--disable-dev-shm-usage"])
-            .args([
-                "--in-process-gpu",
-                "--disable-software-rasterizer",
-                "--no-zygote",
-            ])
-            .args([
-                "--blink-settings=imagesEnabled=false",
-                "--lang=en-US",
-                "--log-level=3",
-                "--disable-blink-features=AutomationControlled",
-            ])
+            .args(["--disable-dev-shm-usage", "--lang=en-US", "--log-level=3"])
+            .args(["--disable-blink-features=AutomationControlled"])
             .arg(format!("--user-agent={agent}"))
             .arg(format!("--user-data-dir={profile}"))
             .stdin(Stdio::null())
@@ -204,7 +197,16 @@ impl Browser {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         tokio::time::sleep(SETTLE).await;
-        let html = evaluate("document.documentElement.outerHTML").await?;
-        html["result"]["value"].as_str().map(String::from)
+        loop {
+            let html = evaluate("document.documentElement.outerHTML").await?;
+            let html = html["result"]["value"].as_str()?.to_string();
+            if !challenge(&html) {
+                return Some(html);
+            }
+            if started.elapsed() > PAGE_TIMEOUT {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 }

@@ -8,7 +8,9 @@ use hickory_resolver::config::ServerOrderingStrategy;
 use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
+use reqwest::header::{
+    ETAG, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, SERVER,
+};
 use reqwest::{Client, Response, StatusCode, Url};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -240,7 +242,7 @@ impl Fetcher {
         if !allowed(&robots, url) {
             return None;
         }
-        let delay = robots.delay.max(clearance::delay(&host(url)));
+        let delay = robots.delay.max(self.clearances.delay(&host(url)));
         let delay = delay.clamp(MIN_DELAY, MAX_DELAY);
         tokio::time::sleep_until((*last + delay).into()).await;
         let body = self.fetch(url, cached).await;
@@ -249,7 +251,7 @@ impl Fetcher {
     }
 
     async fn fetch(&self, url: &str, cached: Option<Cached>) -> Option<String> {
-        if clearance::needed(&host(url)) {
+        if self.clearances.protects(&host(url)) {
             let body = self.clearances.get(&self.client, url).await?;
             self.store(url, &body, "", "");
             return Some(body);
@@ -281,15 +283,30 @@ impl Fetcher {
                 .and_then(|value| value.to_str().ok());
             value.unwrap_or_default().to_string()
         };
-        let (etag, modified) = response
+        let (etag, modified, mitigated, server) = response
             .as_ref()
-            .map(|response| (header(response, ETAG), header(response, LAST_MODIFIED)))
+            .map(|response| {
+                (
+                    header(response, ETAG),
+                    header(response, LAST_MODIFIED),
+                    header(response, HeaderName::from_static("cf-mitigated")),
+                    header(response, SERVER),
+                )
+            })
             .unwrap_or_default();
         let body = match response {
             Some(response) => read_text(response).await,
             None => None,
         };
-        let blocked = matches!(status, 0 | 202 | 403 | 429 | 503);
+        let text = body.as_deref().unwrap_or_default();
+        if clearance::cloudflare_challenge(&mitigated, &server, status, text) {
+            self.clearances.protect(&host(url));
+            let body = self.clearances.get(&self.client, url).await?;
+            self.store(url, &body, "", "");
+            return Some(body);
+        }
+        let challenged = body.as_deref().is_some_and(crate::browser::challenge);
+        let blocked = challenged || matches!(status, 0 | 202 | 403 | 429 | 503);
         let body = match body.filter(|body| !blocked && !thin(body)) {
             Some(body) => body,
             None => self.rendered(url).await.filter(|body| !thin(body))?,
