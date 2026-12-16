@@ -290,12 +290,9 @@ impl Fetcher {
             None => None,
         };
         let blocked = matches!(status, 0 | 202 | 403 | 429 | 503);
-        let body = match body.filter(|body| !blocked && body.len() > THIN_PAGE) {
+        let body = match body.filter(|body| !blocked && !thin(body)) {
             Some(body) => body,
-            None => self
-                .rendered(url)
-                .await
-                .filter(|body| body.len() > THIN_PAGE)?,
+            None => self.rendered(url).await.filter(|body| !thin(body))?,
         };
         self.store(url, &body, &etag, &modified);
         Some(body)
@@ -417,7 +414,15 @@ pub async fn read_text(mut response: Response) -> Option<String> {
             break;
         }
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(error) => Some(error.into_bytes().into_iter().map(char::from).collect()),
+    }
+}
+
+fn thin(body: &str) -> bool {
+    let json = body.trim_start().starts_with(['{', '[']);
+    body.len() <= THIN_PAGE && !json
 }
 
 fn allowed(robots: &Robots, url: &str) -> bool {

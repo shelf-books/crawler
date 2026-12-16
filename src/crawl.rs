@@ -28,6 +28,10 @@ pub fn visits(sites: &[Box<dyn Site>], target: &Target) -> Vec<(usize, String)> 
     found.collect()
 }
 
+pub fn address(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
 impl Crawler {
     pub fn new(database: &str, fetcher: Fetcher) -> Crawler {
         let records = Connection::open(database).expect("open database");
@@ -50,7 +54,7 @@ impl Crawler {
                 break;
             }
             let pages = planned.iter().map(|(site, url)| async move {
-                (*site, url, self.fetcher.get(url).await)
+                (*site, url, self.fetcher.get(address(url)).await)
             });
             for (site, url, body) in futures::future::join_all(pages).await {
                 let Some(body) = body else { continue };

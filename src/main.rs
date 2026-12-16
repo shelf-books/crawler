@@ -136,6 +136,23 @@ impl Service {
         }
     }
 
+    async fn page(self: &Arc<Service>, site: &str, url: &str) {
+        let Some(site) = sites::all().into_iter().find(|known| known.name() == site)
+        else {
+            return eprintln!("unknown site {site}");
+        };
+        let Some(body) = self.crawler.fetcher.get(crawl::address(url)).await else {
+            return eprintln!("no page at {url}");
+        };
+        let page = site.parse(url, &body);
+        for entity in &page.entities {
+            println!("{}", serde_json::to_string(entity).expect("entity json"));
+        }
+        for link in &page.links {
+            println!("link {link}");
+        }
+    }
+
     async fn run(self: &Arc<Service>) {
         let workers =
             (0..self.settings.parallel).map(|_| tokio::spawn(self.clone().work()));
@@ -182,6 +199,12 @@ async fn main() {
         "seed" => service.seed().await,
         "run" => service.run().await,
         "dump" => service.dump().await,
-        _ => eprintln!("usage: crawler [serve | seed | run | dump | lookup <query>]"),
+        "page" => {
+            let argument = |index| std::env::args().nth(index).unwrap_or_default();
+            service.page(&argument(2), &argument(3)).await
+        }
+        _ => eprintln!(
+            "usage: crawler [serve | seed | run | dump | lookup <query> | page <site> <url>]"
+        ),
     }
 }
