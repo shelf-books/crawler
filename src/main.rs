@@ -206,6 +206,13 @@ async fn main() {
         }
         return;
     }
+    let commands = ["serve", "seed", "run", "dump", "page"];
+    if !commands.contains(&command.as_str()) {
+        return eprintln!(concat!(
+            "usage: crawler [serve | seed | run | dump | lookup <query> | ",
+            "page <site | -> <url>]"
+        ));
+    }
     let service = Service::new();
     match command.as_str() {
         "serve" => service.serve().await,
@@ -216,9 +223,6 @@ async fn main() {
             let argument = |index| std::env::args().nth(index).unwrap_or_default();
             service.page(&argument(2), &argument(3)).await
         }
-        _ => eprintln!(concat!(
-            "usage: crawler [serve | seed | run | dump | lookup <query> | ",
-            "page <site | -> <url>]"
-        )),
+        _ => {}
     }
 }
