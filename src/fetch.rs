@@ -1,5 +1,6 @@
 use crate::browser::Browser;
 use crate::clearance::{self, Clearances};
+use crate::schedule::{Hosts, Outcome};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -9,7 +10,8 @@ use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{
-    ETAG, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, SERVER,
+    ETAG, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER,
+    SERVER,
 };
 use reqwest::{Client, Response, StatusCode, Url};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -18,6 +20,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub const AGENT: &str = concat!(
     "shelf-crawler/",
@@ -30,6 +33,9 @@ const FRESH: i64 = 30 * 86400;
 const MAX_BYTES: usize = 4 << 20;
 const THIN_PAGE: usize = 600;
 const RESOLVERS_USED: usize = 6;
+const ATTEMPTS: usize = 3;
+const PAGES_IN_MEMORY: usize = 32;
+const BROWSER_IDLE: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Robots {
@@ -38,19 +44,49 @@ pub struct Robots {
 }
 
 struct Cached {
-    body: String,
+    compressed: Vec<u8>,
     etag: String,
     modified: String,
     fetched: i64,
 }
 
+impl Cached {
+    fn text(&self) -> Option<String> {
+        let mut body = String::new();
+        let mut decoder = GzDecoder::new(self.compressed.as_slice());
+        decoder.read_to_string(&mut body).ok()?;
+        Some(body)
+    }
+}
+
+enum Fetched {
+    Page(String),
+    Missing,
+    Slowed(Option<Duration>),
+    Failed,
+}
+
+pub struct Body {
+    text: String,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl std::ops::Deref for Body {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
 pub struct Fetcher {
     client: Client,
-    hosts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Instant>>>>,
+    hosts: Hosts,
+    pages: Arc<Semaphore>,
     robots: Mutex<HashMap<String, Robots>>,
     cache: Mutex<Connection>,
     browser_program: String,
-    browser: Mutex<Option<Arc<Browser>>>,
+    browser: Mutex<Option<(Arc<Browser>, Instant)>>,
     clearances: Clearances,
 }
 
@@ -190,7 +226,12 @@ impl Fetcher {
         let client = Client::builder()
             .user_agent(AGENT)
             .dns_resolver(Arc::new(PublicResolver::new(resolvers_file)))
-            .timeout(Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(2)
+            .tcp_keepalive(Duration::from_secs(60))
+            .http2_adaptive_window(true)
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 let safe = fetchable(attempt.url().as_str());
                 if safe && attempt.previous().len() < 5 {
@@ -204,7 +245,7 @@ impl Fetcher {
         let cache = Connection::open(database).expect("open database");
         cache
             .execute_batch(
-                "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 10000;
+                "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 10000; PRAGMA synchronous = NORMAL;
                 CREATE TABLE IF NOT EXISTS pages (
                     url TEXT PRIMARY KEY, body BLOB NOT NULL, etag TEXT NOT NULL,
                     modified TEXT NOT NULL, fetched INTEGER NOT NULL);",
@@ -212,7 +253,8 @@ impl Fetcher {
             .expect("pages table");
         Fetcher {
             client,
-            hosts: Mutex::default(),
+            hosts: Hosts::default(),
+            pages: Arc::new(Semaphore::new(PAGES_IN_MEMORY)),
             robots: Mutex::default(),
             cache: Mutex::new(cache),
             browser_program: browser_program.into(),
@@ -221,11 +263,11 @@ impl Fetcher {
         }
     }
 
-    pub fn client(&self) -> &Client {
-        &self.client
+    pub fn served(&self) -> Vec<(String, u64)> {
+        self.hosts.served()
     }
 
-    pub async fn get(&self, url: &str) -> Option<String> {
+    pub async fn get(&self, url: &str) -> Option<Body> {
         if !fetchable(url) {
             return None;
         }
@@ -234,30 +276,55 @@ impl Fetcher {
             .as_ref()
             .filter(|cached| now() - cached.fetched < FRESH)
         {
-            return Some(cached.body.clone());
+            let permit = self.pages.clone().acquire_owned().await.ok()?;
+            let text = cached.text()?;
+            return Some(Body {
+                text,
+                _permit: permit,
+            });
         }
-        let slot = self.host_slot(&host(url));
-        let mut last = slot.lock().await;
-        let robots = self.robots(url).await;
-        if !allowed(&robots, url) {
+        let host = host(url);
+        for _ in 0..ATTEMPTS {
+            let mut turn = self.hosts.turn(&host, MIN_DELAY).await?;
+            let robots = self.robots(url).await;
+            let delay = robots.delay.max(self.clearances.delay(&host));
+            turn.delay = delay.clamp(MIN_DELAY, MAX_DELAY);
+            if !allowed(&robots, url) {
+                turn.done(Outcome::Done);
+                return None;
+            }
+            let permit = self.pages.clone().acquire_owned().await.ok()?;
+            let outcome = match self.fetch(url, cached.as_ref()).await {
+                Fetched::Page(text) => {
+                    turn.done(Outcome::Done);
+                    return Some(Body {
+                        text,
+                        _permit: permit,
+                    });
+                }
+                Fetched::Slowed(retry_after) => {
+                    turn.done(Outcome::Slowed(retry_after));
+                    continue;
+                }
+                Fetched::Missing => Outcome::Done,
+                Fetched::Failed => Outcome::Failed,
+            };
+            turn.done(outcome);
             return None;
         }
-        let delay = robots.delay.max(self.clearances.delay(&host(url)));
-        let delay = delay.clamp(MIN_DELAY, MAX_DELAY);
-        tokio::time::sleep_until((*last + delay).into()).await;
-        let body = self.fetch(url, cached).await;
-        *last = Instant::now();
-        body
+        None
     }
 
-    async fn fetch(&self, url: &str, cached: Option<Cached>) -> Option<String> {
+    async fn fetch(&self, url: &str, cached: Option<&Cached>) -> Fetched {
         if self.clearances.protects(&host(url)) {
-            let body = self.clearances.get(&self.client, url).await?;
+            let Some(body) = self.clearances.get(&self.client, url).await else {
+                return Fetched::Missing;
+            };
             self.store(url, &body, "", "");
-            return Some(body);
+            return Fetched::Page(body);
         }
         let mut request = self.client.get(url);
-        if let Some(cached) = &cached {
+        if let Some(cached) = cached {
             if !cached.etag.is_empty() {
                 request = request.header(IF_NONE_MATCH, &cached.etag);
             }
@@ -270,30 +337,25 @@ impl Fetcher {
             .as_ref()
             .map_or(0, |response| response.status().as_u16());
         if let (304, Some(cached)) = (status, cached) {
-            self.store(url, &cached.body, &cached.etag, &cached.modified);
-            return Some(cached.body);
+            self.touch(url);
+            return cached.text().map_or(Fetched::Missing, Fetched::Page);
         }
-        if matches!(status, 404 | 410) {
-            return None;
-        }
-        let header = |response: &Response, name| {
+        let header = |name| {
             let value = response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok());
+                .as_ref()
+                .and_then(|response| response.headers().get(name));
+            let value = value.and_then(|value| value.to_str().ok());
             value.unwrap_or_default().to_string()
         };
-        let (etag, modified, mitigated, server) = response
-            .as_ref()
-            .map(|response| {
-                (
-                    header(response, ETAG),
-                    header(response, LAST_MODIFIED),
-                    header(response, HeaderName::from_static("cf-mitigated")),
-                    header(response, SERVER),
-                )
-            })
-            .unwrap_or_default();
+        let (etag, modified) = (header(ETAG), header(LAST_MODIFIED));
+        let mitigated = header(HeaderName::from_static("cf-mitigated"));
+        let server = header(SERVER);
+        let retry_after = header(RETRY_AFTER).parse().ok().map(Duration::from_secs);
+        match status {
+            404 | 410 => return Fetched::Missing,
+            429 => return Fetched::Slowed(retry_after),
+            _ => {}
+        }
         let body = match response {
             Some(response) => read_text(response).await,
             None => None,
@@ -301,28 +363,30 @@ impl Fetcher {
         let text = body.as_deref().unwrap_or_default();
         if clearance::cloudflare_challenge(&mitigated, &server, status, text) {
             self.clearances.protect(&host(url));
-            let body = self.clearances.get(&self.client, url).await?;
+            let Some(body) = self.clearances.get(&self.client, url).await else {
+                return Fetched::Missing;
+            };
             self.store(url, &body, "", "");
-            return Some(body);
+            return Fetched::Page(body);
+        }
+        if status == 503 {
+            return Fetched::Slowed(retry_after);
         }
         let challenged = body.as_deref().is_some_and(crate::browser::challenge);
-        let blocked = challenged || matches!(status, 0 | 202 | 403 | 429 | 503);
-        let body = match body.filter(|body| !blocked && !thin(body)) {
-            Some(body) => body,
-            None => self.rendered(url).await.filter(|body| !thin(body))?,
-        };
-        self.store(url, &body, &etag, &modified);
-        Some(body)
-    }
-
-    fn host_slot(&self, host: &str) -> Arc<tokio::sync::Mutex<Instant>> {
-        let start = Instant::now()
-            .checked_sub(MAX_DELAY)
-            .unwrap_or_else(Instant::now);
-        let mut hosts = self.hosts.lock().unwrap();
-        let slot = hosts.entry(host.into());
-        slot.or_insert_with(|| Arc::new(tokio::sync::Mutex::new(start)))
-            .clone()
+        let usable = |body: &String| !thin(body);
+        let plain = |body: &String| !challenged && status != 202 && usable(body);
+        if let Some(body) = body.filter(plain) {
+            self.store(url, &body, &etag, &modified);
+            return Fetched::Page(body);
+        }
+        if let Some(body) = self.rendered(url).await.filter(usable) {
+            self.store(url, &body, "", "");
+            return Fetched::Page(body);
+        }
+        match status {
+            0 | 403 | 500.. => Fetched::Failed,
+            _ => Fetched::Missing,
+        }
     }
 
     async fn robots(&self, url: &str) -> Robots {
@@ -350,8 +414,10 @@ impl Fetcher {
             return None;
         }
         let mut browser = self.browser.lock().unwrap();
-        if let Some(running) = browser.as_ref().filter(|running| running.alive()) {
-            return Some(running.clone());
+        let running = browser.as_ref().map(|(running, _)| running.clone());
+        if let Some(running) = running.filter(|running| running.alive()) {
+            *browser = Some((running.clone(), Instant::now()));
+            return Some(running);
         }
         let profile = std::env::temp_dir().join("crawler-browser");
         let launched =
@@ -359,8 +425,18 @@ impl Fetcher {
                 .inspect_err(|error| eprintln!("browser unavailable: {error}"))
                 .ok()
                 .map(Arc::new);
-        browser.clone_from(&launched);
+        *browser = launched.clone().map(|launched| (launched, Instant::now()));
         launched
+    }
+
+    pub fn close_idle_browser(&self) {
+        let mut browser = self.browser.lock().unwrap();
+        let idle = browser.as_ref().is_some_and(|(running, used)| {
+            used.elapsed() > BROWSER_IDLE && Arc::strong_count(running) == 1
+        });
+        if idle {
+            *browser = None;
+        }
     }
 
     async fn rendered(&self, url: &str) -> Option<String> {
@@ -370,32 +446,23 @@ impl Fetcher {
 
     fn cached(&self, url: &str) -> Option<Cached> {
         let cache = self.cache.lock().unwrap();
-        let row = cache
-            .query_row(
-                "SELECT body, etag, modified, fetched FROM pages WHERE url = ?",
-                [url],
-                |row| {
-                    Ok((
-                        row.get::<_, Vec<u8>>(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                    ))
-                },
-            )
-            .optional()
-            .ok()
-            .flatten()?;
-        let mut body = String::new();
-        GzDecoder::new(row.0.as_slice())
-            .read_to_string(&mut body)
-            .ok()?;
-        Some(Cached {
-            body,
-            etag: row.1,
-            modified: row.2,
-            fetched: row.3,
-        })
+        let sql = "SELECT body, etag, modified, fetched FROM pages WHERE url = ?";
+        let mut select = cache.prepare_cached(sql).ok()?;
+        let row = select.query_row([url], |row| {
+            Ok(Cached {
+                compressed: row.get(0)?,
+                etag: row.get(1)?,
+                modified: row.get(2)?,
+                fetched: row.get(3)?,
+            })
+        });
+        row.optional().ok().flatten()
+    }
+
+    fn touch(&self, url: &str) {
+        let cache = self.cache.lock().unwrap();
+        let update = cache.prepare_cached("UPDATE pages SET fetched = ? WHERE url = ?");
+        let _ = update.and_then(|mut update| update.execute(params![now(), url]));
     }
 
     fn store(&self, url: &str, body: &str, etag: &str, modified: &str) {
@@ -404,10 +471,12 @@ impl Fetcher {
             .write_all(body.as_bytes())
             .and_then(|_| encoder.finish());
         let Ok(compressed) = compressed else { return };
-        let _ = self.cache.lock().unwrap().execute(
-            "INSERT OR REPLACE INTO pages VALUES (?, ?, ?, ?, ?)",
-            params![url, compressed, etag, modified, now()],
-        );
+        let cache = self.cache.lock().unwrap();
+        let sql = "INSERT OR REPLACE INTO pages VALUES (?, ?, ?, ?, ?)";
+        let values = params![url, compressed, etag, modified, now()];
+        let _ = cache
+            .prepare_cached(sql)
+            .and_then(|mut insert| insert.execute(values));
     }
 }
 

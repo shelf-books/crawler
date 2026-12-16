@@ -23,6 +23,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync",
 url = "2"
 zstd = "0.13"
 
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 [profile.release]
 lto = true
 codegen-units = 1

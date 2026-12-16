@@ -5,12 +5,13 @@ sites for the [Shelf](https://shlf.bid) catalogue, and publishes them as static 
 
 ## What it does
 
-1. **Catalogue.** Downloads the newest `books.bin` of the
-   [Shelf catalogue](https://github.com/shelf-books/catalogue) from
-   `CRAWLER_CATALOGUE_URL` when its release changed. The file comes in parts
-   (`books.bin.000`, `.001`, …); they are joined and checked against the sha256 sums of
-   `books.json` (each part and the whole file). Without `books.json` the parts are taken
-   from the directory listing and the release from `manifest.json`.
+1. **Catalogue.** Reads the newest release of the
+   [Shelf catalogue](https://github.com/shelf-books/catalogue) from the directory
+   `CRAWLER_CATALOGUE`, as published: `books.json` and the parts `books.bin.000`,
+   `.001`, … The parts are memory-mapped one behind the other and read in place, never
+   joined or loaded whole, so seeding the queue stays under 500 MB of memory. A new
+   release (its name in `books.json`; the directory may be a symlink that is swapped)
+   is picked up within ten minutes.
 2. **Schedule.** Every catalogue work and author goes into a queue in SQLite. Order is by
    popularity rank within each language, so the most read books of every language come
    first. A target is crawled again after 90 days, or at once when a new catalogue
@@ -130,21 +131,37 @@ and one line in `sites::all()`.
   `shelf-crawler/<version> (+https://github.com/shelf-books/crawler)`.
 - robots.txt is read once per origin; its `Disallow` rules for `*` and `shelf-crawler`
   are obeyed, and so is `Crawl-delay` (capped at 30 s).
-- One request at a time per host and at least 1 s between them. Up to `CRAWLER_PARALLEL`
-  targets are crawled at once, so many hosts are visited in parallel.
+- One request at a time per host and at least 1 s between them. Each host has its own
+  queue served in turn, so a slow host never holds up the others. Up to
+  `CRAWLER_PARALLEL` targets are crawled at once, so many hosts are kept busy.
+- 429 and 503 are retried (twice) after `Retry-After` or a growing pause; every failure
+  doubles the host's delay (up to 10 minutes) and every success halves it back. A
+  host that keeps failing is left alone for an hour.
 - HTTP/2, gzip, brotli and deflate; pages are cached for 30 days and refreshed with
   `If-None-Match` and `If-Modified-Since`.
 - At most 4 MiB per page; only http(s) on default ports and host names that resolve to
   public addresses, redirects included.
-- A headless Chromium is started only for pages that a plain request cannot get (blocked
-  or almost empty answers, as with pages that need JavaScript). It uses the same
-  User-Agent and loads no images, fonts or media.
+- A headless Chromium is started only for pages that a plain request cannot get (403 or
+  almost empty answers, as with pages that need JavaScript). It uses the same
+  User-Agent, loads no images, fonts or media, opens at most two tabs and is closed after
+  five idle minutes.
 - ISFDB pages need a browser-solved Cloudflare clearance. Chromium solves the challenge
   once (ticking its checkbox if one is shown) and the clearance cookies are kept per host
   in SQLite until they expire. Requests then send those cookies with the browser's exact
   User-Agent, at least 3 s apart; when they are challenged again, the clearance is
   solved anew, and pages are read through the solving browser tab if that keeps
   happening.
+
+## Resources
+
+The service is made for a small shared box: two runtime threads at a lower CPU
+priority, at most 32 pages held in memory at once, pages cached gzip-compressed in SQLite
+(WAL, prepared statements, claims in batches). Every minute it logs the queue size and
+pages per minute of each host:
+
+```
+metrics: queue 8497463, pages www.wikidata.org 58/min, www.goodreads.com 31/min
+```
 
 The plain client is reqwest with rustls. Clients that copy a browser's TLS fingerprint
 need BoringSSL, a C build, and are not used.
@@ -153,13 +170,13 @@ need BoringSSL, a C build, and are not used.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `CRAWLER_DB` | `crawler.db` | SQLite database (queue, page cache, records); the catalogue is kept in `catalogue/` next to it |
+| `CRAWLER_DB` | `crawler.db` | SQLite database (queue, page cache, records) |
 | `CRAWLER_OUTPUT` | `dumps` | directory for the dumps |
-| `CRAWLER_PARALLEL` | `32` | targets crawled at once |
+| `CRAWLER_PARALLEL` | `128` | targets crawled at once |
 | `CRAWLER_BROWSER` | `chromium` | Chromium binary for pages that need it; empty turns it off |
 | `CRAWLER_RESOLVERS` | | text file with IP addresses of public recursive DNS resolvers, one per line (`#` comments and blank lines ignored); a few of them are asked in turn over UDP with TCP fallback, with a positive and negative cache. Empty uses the system resolver |
 | `CRAWLER_DUMP_HOURS` | `24` | hours between dumps |
-| `CRAWLER_CATALOGUE_URL` | `https://dl.shlf.bid/catalogue/` | where `books.bin` is published |
+| `CRAWLER_CATALOGUE` | `/srv/shelf/catalogue` | directory of the newest catalogue release (`books.json`, `books.bin.*`) |
 
 ## Output
 
@@ -217,7 +234,7 @@ zstd; the JSON lines are what most open data users want. Run the benchmark with
 ```sh
 cargo build --release
 ./target/release/crawler serve   # everything: catalogue checks, crawling, dumps
-./target/release/crawler seed    # download the catalogue if changed and fill the queue
+./target/release/crawler seed    # fill the queue if the catalogue release changed
 ./target/release/crawler run     # crawl the queue
 ./target/release/crawler dump    # write a dump now
 ./target/release/crawler lookup book:123   # read the newest dump

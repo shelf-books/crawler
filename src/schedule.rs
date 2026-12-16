@@ -1,13 +1,22 @@
 use crate::fetch::now;
 use crate::sites::Target;
-use rusqlite::{Connection, OptionalExtension, params};
-use std::sync::Mutex;
+use rusqlite::{Connection, params};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::OwnedMutexGuard;
+use tokio::time::Instant;
 
 const RERUN_AFTER: i64 = 90 * 86400;
+const CLAIM_BATCH: usize = 64;
+const MAX_BACKOFF: Duration = Duration::from_secs(600);
+const BREAK_AFTER: u32 = 6;
+const BREAK_FOR: Duration = Duration::from_secs(3600);
 
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
 PRAGMA busy_timeout = 10000;
+PRAGMA synchronous = NORMAL;
 CREATE TABLE IF NOT EXISTS queue (
     kind TEXT NOT NULL, id INTEGER NOT NULL, priority INTEGER NOT NULL,
     target TEXT NOT NULL, done INTEGER, claimed INTEGER NOT NULL DEFAULT 0,
@@ -17,19 +26,29 @@ CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 UPDATE queue SET claimed = 0 WHERE claimed = 1;
 ";
 
-pub struct Queue(Mutex<Connection>);
+pub struct Queue {
+    connection: Mutex<Connection>,
+    claimed: Mutex<VecDeque<Target>>,
+}
 
 impl Queue {
     pub fn open(path: &str) -> Queue {
         let connection = Connection::open(path).expect("open database");
         connection.execute_batch(SCHEMA).expect("queue schema");
-        Queue(Mutex::new(connection))
+        Queue {
+            connection: Mutex::new(connection),
+            claimed: Mutex::default(),
+        }
     }
 
-    pub fn seed(&self, targets: &[(Target, i64)]) -> rusqlite::Result<usize> {
-        let mut connection = self.0.lock().unwrap();
+    pub fn seed(
+        &self,
+        fill: impl FnOnce(&mut dyn FnMut(&Target, i64)) -> std::io::Result<()>,
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction()?;
         let mut changed = 0;
+        let mut failure = None;
         {
             let mut insert = transaction.prepare(
                 "INSERT INTO queue (kind, id, priority, target) VALUES (?, ?, ?, ?)
@@ -38,60 +57,93 @@ impl Queue {
                     done = CASE WHEN target = excluded.target THEN done END
                  WHERE target != excluded.target OR priority != excluded.priority",
             )?;
-            for (target, priority) in targets {
+            fill(&mut |target, priority| {
                 let json = serde_json::to_string(target).expect("target json");
-                let kind = target.kind.name();
-                changed += insert.execute(params![kind, target.id, priority, json])?;
-            }
+                let values = params![target.kind.name(), target.id, priority, json];
+                match insert.execute(values) {
+                    Ok(count) => changed += count,
+                    Err(error) => failure = Some(error),
+                }
+            })?;
+        }
+        if let Some(error) = failure {
+            return Err(error.into());
         }
         transaction.commit()?;
         Ok(changed)
     }
 
     pub fn claim(&self) -> Option<Target> {
-        let connection = self.0.lock().unwrap();
-        let due = now() - RERUN_AFTER;
-        let pick = |sql: &str, values: Vec<i64>| {
-            let values = rusqlite::params_from_iter(values);
-            connection
-                .query_row(sql, values, |row| {
+        let mut claimed = self.claimed.lock().unwrap();
+        if claimed.is_empty() {
+            claimed.extend(self.claim_batch().unwrap_or_default());
+        }
+        claimed.pop_front()
+    }
+
+    fn claim_batch(&self) -> rusqlite::Result<Vec<Target>> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction()?;
+        let mut rows: Vec<(String, i64, String)> = Vec::new();
+        for (sql, due) in [
+            (
+                "WHERE claimed = 0 AND done IS NULL ORDER BY priority",
+                i64::MAX,
+            ),
+            (
+                "WHERE claimed = 0 AND done < ?1 ORDER BY done",
+                now() - RERUN_AFTER,
+            ),
+        ] {
+            let wanted = CLAIM_BATCH - rows.len();
+            let sql = format!("SELECT kind, id, target FROM queue {sql} LIMIT {wanted}");
+            let mut select = transaction.prepare_cached(&sql)?;
+            let parameters = if sql.contains("?1") {
+                vec![due]
+            } else {
+                vec![]
+            };
+            let found = select
+                .query_map(rusqlite::params_from_iter(parameters), |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
-                .optional()
-                .ok()
-                .flatten()
-        };
-        let found: Option<(String, i64, String)> = pick(
-            "SELECT kind, id, target FROM queue WHERE claimed = 0 AND done IS NULL
-             ORDER BY priority LIMIT 1",
-            vec![],
-        )
-        .or_else(|| {
-            pick(
-                "SELECT kind, id, target FROM queue WHERE claimed = 0 AND done < ?
-                 ORDER BY done LIMIT 1",
-                vec![due],
-            )
-        });
-        let (kind, id, target) = found?;
-        connection
-            .execute(
+                })?;
+            rows.extend(found.collect::<rusqlite::Result<Vec<_>>>()?);
+        }
+        {
+            let mut update = transaction.prepare_cached(
                 "UPDATE queue SET claimed = 1 WHERE kind = ? AND id = ?",
-                params![kind, id],
-            )
-            .ok()?;
-        serde_json::from_str(&target).ok()
+            )?;
+            for (kind, id, _) in &rows {
+                update.execute(params![kind, id])?;
+            }
+        }
+        transaction.commit()?;
+        let targets = rows
+            .iter()
+            .filter_map(|(_, _, json)| serde_json::from_str(json).ok());
+        Ok(targets.collect())
     }
 
     pub fn finish(&self, target: &Target) {
-        let _ = self.0.lock().unwrap().execute(
+        let connection = self.connection.lock().unwrap();
+        let update = connection.prepare_cached(
             "UPDATE queue SET claimed = 0, done = ? WHERE kind = ? AND id = ?",
-            params![now(), target.kind.name(), target.id],
         );
+        let _ = update.and_then(|mut update| {
+            update.execute(params![now(), target.kind.name(), target.id])
+        });
+    }
+
+    pub fn waiting(&self) -> i64 {
+        let connection = self.connection.lock().unwrap();
+        let sql = "SELECT count(*) FROM queue WHERE claimed = 0 AND done IS NULL";
+        connection
+            .query_row(sql, [], |row| row.get(0))
+            .unwrap_or_default()
     }
 
     pub fn state(&self, key: &str) -> String {
-        let connection = self.0.lock().unwrap();
+        let connection = self.connection.lock().unwrap();
         let value =
             connection.query_row("SELECT value FROM state WHERE key = ?", [key], |row| {
                 row.get(0)
@@ -100,10 +152,113 @@ impl Queue {
     }
 
     pub fn set_state(&self, key: &str, value: &str) {
-        let _ = self.0.lock().unwrap().execute(
+        let _ = self.connection.lock().unwrap().execute(
             "INSERT OR REPLACE INTO state VALUES (?, ?)",
             params![key, value],
         );
+    }
+}
+
+pub enum Outcome {
+    Done,
+    Slowed(Option<Duration>),
+    Failed,
+}
+
+#[derive(Default)]
+struct HostState {
+    next: Option<Instant>,
+    failures: u32,
+    closed_until: Option<Instant>,
+    served: u64,
+}
+
+#[derive(Default)]
+struct Host {
+    turn: Arc<tokio::sync::Mutex<()>>,
+    state: Mutex<HostState>,
+}
+
+#[derive(Default)]
+pub struct Hosts(Mutex<HashMap<String, Arc<Host>>>);
+
+pub struct Turn {
+    host: Arc<Host>,
+    pub delay: Duration,
+    _turn: OwnedMutexGuard<()>,
+}
+
+impl Hosts {
+    pub async fn turn(&self, name: &str, delay: Duration) -> Option<Turn> {
+        let host = self
+            .0
+            .lock()
+            .unwrap()
+            .entry(name.into())
+            .or_default()
+            .clone();
+        if host.closed() {
+            return None;
+        }
+        let turn = host.turn.clone().lock_owned().await;
+        if host.closed() {
+            return None;
+        }
+        let next = host.state.lock().unwrap().next;
+        if let Some(next) = next {
+            tokio::time::sleep_until(next).await;
+        }
+        Some(Turn {
+            host,
+            delay,
+            _turn: turn,
+        })
+    }
+
+    pub fn served(&self) -> Vec<(String, u64)> {
+        let hosts = self.0.lock().unwrap();
+        let mut served: Vec<(String, u64)> = hosts
+            .iter()
+            .map(|(name, host)| {
+                (
+                    name.clone(),
+                    std::mem::take(&mut host.state.lock().unwrap().served),
+                )
+            })
+            .filter(|(_, count)| *count > 0)
+            .collect();
+        served.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        served
+    }
+}
+
+impl Host {
+    fn closed(&self) -> bool {
+        let closed_until = self.state.lock().unwrap().closed_until;
+        closed_until.is_some_and(|until| Instant::now() < until)
+    }
+}
+
+impl Turn {
+    pub fn done(self, outcome: Outcome) {
+        let mut state = self.host.state.lock().unwrap();
+        state.served += 1;
+        let mut wait = Duration::ZERO;
+        match outcome {
+            Outcome::Done => state.failures = state.failures.saturating_sub(1),
+            Outcome::Slowed(retry_after) => {
+                state.failures += 1;
+                wait = retry_after.unwrap_or_default().min(MAX_BACKOFF);
+            }
+            Outcome::Failed => state.failures += 1,
+        }
+        let now = Instant::now();
+        if state.failures >= BREAK_AFTER {
+            state.failures = BREAK_AFTER - 2;
+            state.closed_until = Some(now + BREAK_FOR);
+        }
+        let backoff = self.delay * 2u32.pow(state.failures.min(10));
+        state.next = Some(now + backoff.min(MAX_BACKOFF).max(wait));
     }
 }
 
@@ -123,20 +278,71 @@ mod tests {
         }
     }
 
+    fn seed(queue: &Queue, targets: &[(Target, i64)]) -> usize {
+        let filled = queue.seed(|insert| {
+            targets
+                .iter()
+                .for_each(|(target, priority)| insert(target, *priority));
+            Ok(())
+        });
+        filled.unwrap()
+    }
+
     #[test]
     fn claims_by_priority_and_reruns_changed_targets() {
         let queue = Queue::open(":memory:");
         let targets = [(target(1, "Second"), 5), (target(2, "First"), 1)];
-        assert_eq!(queue.seed(&targets).unwrap(), 2);
+        assert_eq!(seed(&queue, &targets), 2);
         let first = queue.claim().unwrap();
         assert_eq!(first.name, "First");
         queue.finish(&first);
         assert_eq!(queue.claim().unwrap().name, "Second");
         assert!(queue.claim().is_none());
 
-        assert_eq!(queue.seed(&targets).unwrap(), 0);
-        queue.seed(&[(target(2, "First, revised"), 1)]).unwrap();
+        assert_eq!(seed(&queue, &targets), 0);
+        seed(&queue, &[(target(2, "First, revised"), 1)]);
         assert_eq!(queue.claim().unwrap().name, "First, revised");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_hosts_do_not_hold_up_fast_ones() {
+        let hosts = Arc::new(Hosts::default());
+        for (name, delay) in [("slow.example", 10), ("fast.example", 1)] {
+            for _ in 0..20 {
+                let hosts = hosts.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let delay = Duration::from_secs(delay);
+                        let turn = hosts.turn(name, delay).await.unwrap();
+                        turn.done(Outcome::Done);
+                    }
+                });
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(30_500)).await;
+        let served: HashMap<String, u64> = hosts.served().into_iter().collect();
+        assert_eq!(served["fast.example"], 31);
+        assert_eq!(served["slow.example"], 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn backs_off_and_stops_visiting_blocking_hosts() {
+        let hosts = Hosts::default();
+        let second = Duration::from_secs(1);
+        let started = Instant::now();
+        let turn = hosts.turn("busy.example", second).await.unwrap();
+        turn.done(Outcome::Slowed(Some(Duration::from_secs(120))));
+        let turn = hosts.turn("busy.example", second).await.unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(120));
+        turn.done(Outcome::Done);
+
+        for _ in 0..BREAK_AFTER {
+            let turn = hosts.turn("blocking.example", second).await.unwrap();
+            turn.done(Outcome::Failed);
+        }
+        assert!(hosts.turn("blocking.example", second).await.is_none());
+        tokio::time::sleep(BREAK_FOR).await;
+        assert!(hosts.turn("blocking.example", second).await.is_some());
     }
 
     #[test]

@@ -11,11 +11,12 @@ mod sites;
 use crawl::Crawler;
 use fetch::Fetcher;
 use schedule::Queue;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-const CATALOGUE_CHECK: Duration = Duration::from_secs(6 * 3600);
+const CATALOGUE_CHECK: Duration = Duration::from_secs(600);
+const METRICS: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(60);
 
 struct Settings {
@@ -25,7 +26,7 @@ struct Settings {
     browser: String,
     resolvers: String,
     dump_hours: i64,
-    catalogue_url: String,
+    catalogue: PathBuf,
 }
 
 fn setting(name: &str, default: &str) -> String {
@@ -37,19 +38,16 @@ impl Settings {
         Settings {
             database: setting("DB", "crawler.db"),
             output: setting("OUTPUT", "dumps").into(),
-            parallel: setting("PARALLEL", "32").parse().expect("CRAWLER_PARALLEL"),
+            parallel: setting("PARALLEL", "128")
+                .parse()
+                .expect("CRAWLER_PARALLEL"),
             browser: setting("BROWSER", "chromium"),
             resolvers: setting("RESOLVERS", ""),
             dump_hours: setting("DUMP_HOURS", "24")
                 .parse()
                 .expect("CRAWLER_DUMP_HOURS"),
-            catalogue_url: setting("CATALOGUE_URL", "https://dl.shlf.bid/catalogue/"),
+            catalogue: setting("CATALOGUE", "/srv/shelf/catalogue").into(),
         }
-    }
-
-    fn catalogue_directory(&self) -> PathBuf {
-        let parent = Path::new(&self.database).parent().unwrap_or(Path::new(""));
-        parent.join("catalogue")
     }
 }
 
@@ -75,22 +73,22 @@ impl Service {
 
     async fn seed(self: &Arc<Service>) {
         let known = self.queue.state("release");
-        let directory = self.settings.catalogue_directory();
-        let client = self.crawler.fetcher.client();
-        let url = &self.settings.catalogue_url;
-        let refreshed = catalogue::refresh(client, url, &directory, &known).await;
-        let (release, path) = match refreshed {
-            Ok(Some(found)) => found,
-            Ok(None) => return eprintln!("catalogue {known} is current"),
-            Err(error) => return eprintln!("catalogue download failed: {error}"),
+        let catalogue = &self.settings.catalogue;
+        let found = std::fs::canonicalize(catalogue).and_then(|directory| {
+            catalogue::release(&directory).map(|release| (directory, release))
+        });
+        let (directory, release) = match found {
+            Ok(found) => found,
+            Err(error) => return eprintln!("catalogue {}: {error}", catalogue.display()),
         };
+        if release == known {
+            return eprintln!("catalogue {known} is current");
+        }
         let service = self.clone();
         let seeded = tokio::task::spawn_blocking(move || {
-            let targets = catalogue::targets(&path).map_err(|error| error.to_string())?;
-            service
-                .queue
-                .seed(&targets)
-                .map_err(|error| error.to_string())
+            let queue = &service.queue;
+            let seeded = queue.seed(|insert| catalogue::each_target(&directory, insert));
+            seeded.map_err(|error| error.to_string())
         });
         match seeded.await.expect("seed task") {
             Ok(changed) => {
@@ -142,7 +140,7 @@ impl Service {
         };
         let Some(site) = sites::all().into_iter().find(|known| known.name() == site)
         else {
-            return println!("{body}");
+            return println!("{}", &*body);
         };
         let page = site.parse(url, &body);
         for entity in &page.entities {
@@ -153,7 +151,22 @@ impl Service {
         }
     }
 
+    async fn report(self: Arc<Service>) {
+        loop {
+            tokio::time::sleep(METRICS).await;
+            self.crawler.fetcher.close_idle_browser();
+            let served = self.crawler.fetcher.served();
+            let hosts: Vec<String> = served
+                .iter()
+                .map(|(host, pages)| format!("{host} {pages}/min"))
+                .collect();
+            let waiting = self.queue.waiting();
+            eprintln!("metrics: queue {waiting}, pages {}", hosts.join(", "));
+        }
+    }
+
     async fn run(self: &Arc<Service>) {
+        tokio::spawn(self.clone().report());
         let workers =
             (0..self.settings.parallel).map(|_| tokio::spawn(self.clone().work()));
         futures::future::join_all(workers).await;
@@ -181,8 +194,9 @@ impl Service {
     }
 }
 
-#[tokio::main]
+#[tokio::main(worker_threads = 2)]
 async fn main() {
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
     let command = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
     if command == "lookup" {
         let query = std::env::args().nth(2).unwrap_or_default();

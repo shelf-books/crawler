@@ -1,118 +1,21 @@
 use crate::sites::{Kind, Target};
 use catalogue::database::Database;
-use catalogue::model::{Catalogue, Details};
+use catalogue::model::{AuthorRow, Details, EditionRow, Person, Records, read_card};
 use catalogue::text::Cursor;
-use reqwest::Client;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-type Error = Box<dyn std::error::Error + Send + Sync>;
-
-#[derive(Deserialize, Default, Debug, PartialEq)]
-pub struct Index {
-    pub release: String,
-    #[serde(default)]
-    pub sha256: String,
-    pub parts: Vec<String>,
-    #[serde(default)]
-    pub part_sha256: Vec<String>,
-}
+const RELEASE_EVERY: usize = 10_000;
 
 #[derive(Deserialize)]
-struct Manifest {
-    month: String,
+struct Index {
+    release: String,
 }
 
-pub fn listed_parts(listing: &str) -> Vec<String> {
-    let mut parts: Vec<String> = listing
-        .split("href=\"")
-        .skip(1)
-        .filter_map(|rest| rest.split('"').next())
-        .filter(|name| {
-            let number = name.strip_prefix("books.bin.").unwrap_or_default();
-            !number.is_empty()
-                && number.chars().all(|character| character.is_ascii_digit())
-        })
-        .map(String::from)
-        .collect();
-    parts.sort();
-    parts.dedup();
-    parts
-}
-
-fn hex(digest: impl AsRef<[u8]>) -> String {
-    digest
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-async fn index(client: &Client, base: &str) -> Result<Index, Error> {
-    let response = client.get(format!("{base}books.json")).send().await?;
-    if response.status().is_success() {
-        return Ok(response.json().await?);
-    }
-    let listing = client
-        .get(base)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
-    let manifest = client.get(format!("{base}manifest.json")).send().await?;
-    let manifest: Manifest = manifest.error_for_status()?.json().await?;
-    let parts = listed_parts(&listing);
-    Ok(Index {
-        release: manifest.month,
-        parts,
-        ..Index::default()
-    })
-}
-
-pub async fn refresh(
-    client: &Client,
-    base: &str,
-    directory: &Path,
-    known: &str,
-) -> Result<Option<(String, PathBuf)>, Error> {
-    let base = format!("{}/", base.trim_end_matches('/'));
-    let index = index(client, &base).await?;
-    let path = directory.join("books.bin");
-    if index.release == known && path.exists() || index.parts.is_empty() {
-        return Ok(None);
-    }
-    std::fs::create_dir_all(directory)?;
-    let partial = directory.join("books.bin.download");
-    let mut output = std::io::BufWriter::new(std::fs::File::create(&partial)?);
-    let mut whole = Sha256::new();
-    for (number, part) in index.parts.iter().enumerate() {
-        eprintln!("catalogue {}: {part}", index.release);
-        let mut response = client.get(format!("{base}{part}")).send().await?;
-        response = response.error_for_status()?;
-        let mut digest = Sha256::new();
-        while let Some(chunk) = response.chunk().await? {
-            digest.update(&chunk);
-            whole.update(&chunk);
-            output.write_all(&chunk)?;
-        }
-        let listed = index.part_sha256.get(number);
-        if listed.is_some_and(|listed| *listed != hex(digest.finalize())) {
-            return Err(format!("{part}: wrong checksum").into());
-        }
-    }
-    output
-        .into_inner()
-        .map_err(|error| error.into_error())?
-        .sync_all()?;
-    if !index.sha256.is_empty() && index.sha256 != hex(whole.finalize()) {
-        return Err("books.bin: wrong checksum".into());
-    }
-    std::fs::rename(&partial, &path)?;
-    Ok(Some((index.release, path)))
+pub fn release(directory: &Path) -> std::io::Result<String> {
+    let index = std::fs::read(directory.join("books.json"))?;
+    let index: Index = serde_json::from_slice(&index)?;
+    Ok(index.release)
 }
 
 fn identifiers(details: &[u8]) -> Vec<String> {
@@ -126,66 +29,140 @@ fn identifiers(details: &[u8]) -> Vec<String> {
         .collect()
 }
 
-pub fn targets(path: &Path) -> std::io::Result<Vec<(Target, i64)>> {
-    let database = Database::map(path)?;
-    let catalogue = Catalogue::read(&database);
-    let mut by_language: HashMap<u8, Vec<usize>> = HashMap::new();
-    for (index, edition) in catalogue.editions.iter().enumerate() {
-        by_language.entry(edition.language).or_default().push(index);
-    }
-    let mut books: HashMap<u32, (Target, i64)> = HashMap::new();
-    let mut authors: HashMap<u32, (Target, i64)> = HashMap::new();
-    for (language, mut indexes) in by_language {
-        let popularity = |index: &usize| -catalogue.editions[*index].popularity;
-        indexes.sort_by(|left, right| popularity(left).total_cmp(&popularity(right)));
-        let code = catalogue
-            .languages
-            .get(language as usize)
-            .cloned()
-            .unwrap_or_default();
-        for (rank, index) in indexes.into_iter().enumerate() {
-            let edition = &catalogue.editions[index];
-            let rank = rank as i64;
-            let first = edition.credits.first();
-            let book = Target {
-                kind: Kind::Book,
-                id: edition.work,
-                name: edition.title.clone(),
-                author: first.map(|credit| credit.name.clone()).unwrap_or_default(),
-                language: code.clone(),
-                links: identifiers(&edition.details),
-            };
-            keep_best(&mut books, edition.work, book, rank);
-            for credit in &edition.credits {
-                let person = catalogue.authors.get(&credit.author);
-                let person = person.and_then(|author| author.person.as_ref());
-                let author = Target {
-                    kind: Kind::Author,
-                    id: credit.author,
-                    name: credit.name.clone(),
-                    author: String::new(),
-                    language: code.clone(),
-                    links: person
-                        .map(|person| person.identifiers.clone())
-                        .unwrap_or_default(),
-                };
-                keep_best(&mut authors, credit.author, author, rank);
-            }
-        }
-    }
-    Ok(books.into_values().chain(authors.into_values()).collect())
+fn languages(database: &Database) -> Vec<String> {
+    let meta = String::from_utf8_lossy(database.bytes("meta"));
+    let line = meta
+        .lines()
+        .find_map(|line| line.strip_prefix("languages="));
+    line.unwrap_or_default()
+        .split(',')
+        .map(String::from)
+        .collect()
 }
 
-fn keep_best(
-    targets: &mut HashMap<u32, (Target, i64)>,
-    id: u32,
-    target: Target,
-    rank: i64,
-) {
-    let entry = targets.entry(id).or_insert((target.clone(), rank));
-    if rank < entry.1 {
-        *entry = (target, rank);
+fn ranks(keys: &[(u8, f32)]) -> Vec<u32> {
+    let mut order: Vec<u32> = (0..keys.len() as u32).collect();
+    order.sort_by(|&left, &right| {
+        let (left, right) = (keys[left as usize], keys[right as usize]);
+        left.0.cmp(&right.0).then(right.1.total_cmp(&left.1))
+    });
+    let mut ranks = vec![0; keys.len()];
+    let mut rank = 0;
+    for (place, &row) in order.iter().enumerate() {
+        let previous = place.checked_sub(1).map(|place| order[place] as usize);
+        let language = keys[row as usize].0;
+        rank = match previous.is_some_and(|previous| keys[previous].0 == language) {
+            true => rank + 1,
+            false => 0,
+        };
+        ranks[row as usize] = rank;
     }
+    ranks
+}
+
+#[derive(Clone, Copy)]
+struct Best {
+    id: u32,
+    rank: u32,
+    row: u32,
+    credit: u32,
+}
+
+fn best_by_id(mut candidates: Vec<Best>) -> Vec<Best> {
+    candidates.sort_unstable_by_key(|best| (best.id, best.rank, best.row));
+    candidates.dedup_by_key(|best| best.id);
+    candidates.sort_unstable_by_key(|best| best.row);
+    candidates
+}
+
+fn release_now(database: &Database, count: usize) {
+    if count.is_multiple_of(RELEASE_EVERY) {
+        database.release_memory();
+    }
+}
+
+pub fn each_target(
+    path: &Path,
+    mut visit: impl FnMut(&Target, i64),
+) -> std::io::Result<()> {
+    let (_, database) = Database::map_release(path)?;
+    let languages = languages(&database);
+    let rows: &[EditionRow] = database.column("editions");
+    let authors: &[AuthorRow] = database.column("authors");
+    let credit_authors: &[u32] = database.column("credit_authors");
+    let credit_names = database.lists::<u8>("credit_starts", "credits");
+    let cards = database.bytes("cards");
+
+    let keys = rows.iter().enumerate().map(|(row, edition)| {
+        release_now(&database, row);
+        (edition.language, edition.popularity)
+    });
+    let ranks = ranks(&keys.collect::<Vec<_>>());
+    let mut books = Vec::with_capacity(rows.len());
+    let mut people = Vec::new();
+    for (row, edition) in rows.iter().enumerate() {
+        release_now(&database, row);
+        let (rank, row) = (ranks[row], row as u32);
+        books.push(Best {
+            id: edition.work,
+            rank,
+            row,
+            credit: 0,
+        });
+        for credit in read_card(cards, edition.card).credits {
+            let id = authors[credit_authors[credit as usize] as usize].number;
+            people.push(Best {
+                id,
+                rank,
+                row,
+                credit,
+            });
+        }
+    }
+    drop(ranks);
+
+    let credit_name = |credit: u32| {
+        let mut cursor = Cursor(credit_names.get(credit as usize));
+        cursor.numbers();
+        cursor.text()
+    };
+    let language = |row: u32| {
+        let code = languages.get(rows[row as usize].language as usize);
+        code.cloned().unwrap_or_default()
+    };
+    let details = Records::new(&database, "details");
+    let mut details = details.reader();
+    for (count, best) in best_by_id(books).into_iter().enumerate() {
+        release_now(&database, count);
+        let card = read_card(cards, rows[best.row as usize].card);
+        let first = card.credits.first();
+        let book = Target {
+            kind: Kind::Book,
+            id: best.id,
+            name: card.title,
+            author: first.map(|&credit| credit_name(credit)).unwrap_or_default(),
+            language: language(best.row),
+            links: identifiers(&details(best.row as usize)),
+        };
+        visit(&book, i64::from(best.rank));
+    }
+    let records = Records::new(&database, "people");
+    let mut records = records.reader();
+    for (count, best) in best_by_id(people).into_iter().enumerate() {
+        release_now(&database, count);
+        let person =
+            Person::decode(&records(credit_authors[best.credit as usize] as usize));
+        let author = Target {
+            kind: Kind::Author,
+            id: best.id,
+            name: credit_name(best.credit),
+            author: String::new(),
+            language: language(best.row),
+            links: person.map(|person| person.identifiers).unwrap_or_default(),
+        };
+        visit(&author, i64::from(best.rank));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -193,19 +170,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_parts_in_directory_listing() {
-        let listing = r#"<a href="books.json">books.json</a>
-            <a href="books.bin.001">books.bin.001</a><a href="books.bin.000">x</a>
-            <a href="books.bin.download">x</a><a href="en-core-1.bin">x</a>"#;
-        assert_eq!(listed_parts(listing), ["books.bin.000", "books.bin.001"]);
+    fn reads_release_name() {
+        let directory =
+            std::env::temp_dir().join(format!("release-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let index = r#"{"format": 3, "release": "r7", "parts": []}"#;
+        std::fs::write(directory.join("books.json"), index).unwrap();
+        assert_eq!(release(&directory).unwrap(), "r7");
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
-    fn reads_index_with_optional_checksums() {
-        let index: Index =
-            serde_json::from_str(r#"{"release": "r1", "parts": ["books.bin.000"]}"#)
-                .unwrap();
-        assert_eq!(index.release, "r1");
-        assert!(index.part_sha256.is_empty());
+    fn ranks_by_popularity_within_each_language() {
+        let keys = [(1, 0.5), (0, 0.1), (1, 0.9), (0, 0.7)];
+        assert_eq!(ranks(&keys), [1, 1, 0, 0]);
+    }
+
+    #[test]
+    fn keeps_the_best_ranked_row_of_each_id() {
+        let best = |id, rank, row| Best {
+            id,
+            rank,
+            row,
+            credit: 0,
+        };
+        let found = best_by_id(vec![best(7, 3, 0), best(5, 0, 1), best(7, 1, 2)]);
+        let found: Vec<(u32, u32)> =
+            found.iter().map(|best| (best.id, best.row)).collect();
+        assert_eq!(found, [(5, 1), (7, 2)]);
     }
 }

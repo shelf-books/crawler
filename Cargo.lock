@@ -181,10 +181,11 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "catalogue"
 version = "0.1.0"
-source = "git+https://github.com/shelf-books/catalogue#01ff253244a6b1e2a2c58c2125d9986ee96ea083"
+source = "git+https://github.com/shelf-books/catalogue#0320c113b978783e4854063151fbc8cc67290f44"
 dependencies = [
  "bytemuck",
  "flate2",
+ "libc",
  "memmap2",
  "mimalloc",
  "rayon",
@@ -1473,7 +1474,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1726,7 +1727,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
