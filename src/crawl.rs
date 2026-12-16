@@ -9,6 +9,7 @@ const ROUNDS: usize = 3;
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
 PRAGMA busy_timeout = 10000;
+PRAGMA synchronous = NORMAL;
 CREATE TABLE IF NOT EXISTS records (
     site TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, url TEXT NOT NULL,
     target TEXT NOT NULL, facts TEXT NOT NULL, fetched INTEGER NOT NULL,
@@ -54,11 +55,12 @@ impl Crawler {
                 break;
             }
             let pages = planned.iter().map(|(site, url)| async move {
-                (*site, url, self.fetcher.get(address(url)).await)
+                let body = self.fetcher.get(address(url)).await?;
+                Some((*site, self.sites[*site].parse(url, &body)))
             });
-            for (site, url, body) in futures::future::join_all(pages).await {
-                let Some(body) = body else { continue };
-                let page = self.sites[site].parse(url, &body);
+            for (site, page) in
+                futures::future::join_all(pages).await.into_iter().flatten()
+            {
                 saved += self.save(self.sites[site].name(), &target, &page.entities);
                 for link in page.links {
                     if !target.links.contains(&link) {
@@ -72,22 +74,31 @@ impl Crawler {
 
     fn save(&self, site: &str, target: &Target, entities: &[Entity]) -> usize {
         let reference = format!("{}:{}", target.kind.name(), target.id);
-        let records = self.records.lock().unwrap();
-        let useful = entities.iter().filter(|entity| !entity.id.is_empty());
-        let useful = useful.filter(|entity| !entity.facts.is_empty());
-        useful
-            .filter(|entity| {
-                let facts = serde_json::to_string(&entity.facts).expect("facts json");
-                let kind = entity.kind.name();
-                let values =
-                    params![site, kind, entity.id, entity.url, reference, facts, now()];
-                records
-                    .execute(
-                        "INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        values,
-                    )
-                    .is_ok()
-            })
-            .count()
+        let mut records = self.records.lock().unwrap();
+        let saved = records.transaction().and_then(|transaction| {
+            let mut saved = 0;
+            {
+                let sql = "INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?, ?, ?, ?)";
+                let mut insert = transaction.prepare_cached(sql)?;
+                let useful = entities.iter().filter(|entity| !entity.id.is_empty());
+                for entity in useful.filter(|entity| !entity.facts.is_empty()) {
+                    let facts = serde_json::to_string(&entity.facts).expect("facts json");
+                    let kind = entity.kind.name();
+                    let values = params![
+                        site,
+                        kind,
+                        entity.id,
+                        entity.url,
+                        reference,
+                        facts,
+                        now()
+                    ];
+                    saved += insert.execute(values)?;
+                }
+            }
+            transaction.commit()?;
+            Ok(saved)
+        });
+        saved.unwrap_or_default()
     }
 }
