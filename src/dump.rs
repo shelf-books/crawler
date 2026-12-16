@@ -452,16 +452,23 @@ pub fn write(
     };
     let json = serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?;
     std::fs::write(temporary.join("manifest.json"), json)?;
-    let target = output.join(name);
-    let old = output.join(format!(".{name}.old"));
-    if target.exists() {
-        std::fs::rename(&target, &old)?;
-    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let folder = format!(".dump-{}", stamp.map_or(0, |stamp| stamp.as_nanos()));
+    let target = output.join(&folder);
     std::fs::rename(&temporary, &target)?;
-    let _ = std::fs::remove_dir_all(&old);
-    let latest = output.join(".latest.tmp");
-    std::fs::write(&latest, format!("{name}\n"))?;
-    std::fs::rename(&latest, output.join("latest"))?;
+    let current = output.join("current");
+    let previous = std::fs::read_link(&current).ok();
+    let link = output.join(".current.tmp");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&folder, &link)?;
+    std::fs::rename(&link, &current)?;
+    for entry in std::fs::read_dir(output)?.flatten() {
+        let name = entry.file_name();
+        let keep = name == folder.as_str() || previous.as_deref() == Some(name.as_ref());
+        if name.to_string_lossy().starts_with(".dump-") && !keep {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
     Ok(target)
 }
 
@@ -631,8 +638,31 @@ pub mod tests {
 
         let lines = crate::reader::lookup(&output, "isfdb:author:77").unwrap();
         assert_eq!(lines.len(), 4);
-        let latest = std::fs::read_to_string(output.join("latest")).unwrap();
-        assert_eq!(latest.trim(), "crawl-2000-01-01");
+        let current = std::fs::canonicalize(output.join("current")).unwrap();
+        assert_eq!(current, std::fs::canonicalize(&directory).unwrap());
+        std::fs::remove_dir_all(output).unwrap();
+    }
+
+    #[test]
+    fn keeps_only_the_current_and_the_previous_dump() {
+        let output =
+            std::env::temp_dir().join(format!("crawler-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&output);
+        let mut written = Vec::new();
+        for _ in 0..3 {
+            let rows = fixtures().into_iter();
+            written.push(write(&output, "crawl", "r1", rows, PART_BYTES).unwrap());
+        }
+        let mut dumps: Vec<_> = std::fs::read_dir(&output)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.to_string_lossy().contains(".dump-"))
+            .collect();
+        dumps.sort();
+        assert_eq!(dumps, written[1..]);
+        let current = std::fs::canonicalize(output.join("current")).unwrap();
+        assert_eq!(current, std::fs::canonicalize(&written[2]).unwrap());
         std::fs::remove_dir_all(output).unwrap();
     }
 

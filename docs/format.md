@@ -5,7 +5,7 @@ Format 1. Writer: `src/dump.rs`. Reader: `src/reader.rs`. A reader refuses other
 ## Files
 
 ```
-crawl-2026-12-16/
+current/
   manifest.json
   facts.bin.000         the indexed database, cut into parts
   facts.bin.001
@@ -13,15 +13,16 @@ crawl-2026-12-16/
   facts-001.jsonl.zst
 ```
 
-The whole dump is written to a hidden directory and renamed into place; `latest` names the
-newest dump. Every file is at most 256 MiB.
+There is one dump at a time. It is written to a hidden directory `.dump-<time>/`, then the link
+`current` is switched to it atomically; the dump before stays until the next one is written.
+Every file is at most 256 MiB.
 
 `manifest.json`:
 
 | Field | Value |
 | --- | --- |
 | `format` | 1 |
-| `release` | name of the dump, `crawl-<date>` |
+| `release` | name of the dump, `crawl-<date>`; `created` tells dumps of one day apart |
 | `created` | Unix seconds |
 | `catalogue` | release of the catalogue `books.bin` the targets refer to |
 | `counts` | `targets`, `entities`, `facts` |

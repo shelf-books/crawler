@@ -192,14 +192,15 @@ need BoringSSL, a C build, and are not used.
 
 ```
 $CRAWLER_OUTPUT/
-  latest                  name of the newest dump
-  crawl-2026-12-16/
+  current -> .dump-<time>/  the one dump to read; every reader uses this path
     manifest.json         release, counts, every file with size and sha256
     facts.bin.000         indexed binary database in 256 MiB parts
     facts-000.jsonl.zst   the same as JSON lines, one entity per line
 ```
 
-A dump is written to a hidden directory and renamed into place when complete. Every fact
+There is only one dump: each new one is written to a hidden directory, `current` is switched
+to it atomically, and older dumps are deleted (the one before stays until the next dump, so
+downloads in progress finish). Every fact
 keeps its provenance (site, the site's id, URL, fetch time) and `sites`, the number of sites
 that agree on it for the same target. `facts.bin` is sorted by catalogue target and indexed
 by catalogue id and by site id; a lookup takes about 30 µs on a memory mapped file. The

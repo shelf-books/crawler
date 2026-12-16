@@ -220,8 +220,7 @@ pub fn read_parts(directory: &Path) -> io::Result<Vec<u8>> {
 }
 
 pub fn lookup(output: &Path, query: &str) -> io::Result<Vec<String>> {
-    let latest = std::fs::read_to_string(output.join("latest"))?;
-    let bytes = read_parts(&output.join(latest.trim()))?;
+    let bytes = read_parts(&output.join("current"))?;
     let reader = Reader::open(&bytes)?;
     let parts: Vec<&str> = query.split(':').collect();
     let targets = match parts[..] {
