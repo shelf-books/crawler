@@ -245,7 +245,8 @@ impl Fetcher {
         let cache = Connection::open(database).expect("open database");
         cache
             .execute_batch(
-                "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 10000; PRAGMA synchronous = NORMAL;
+                "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 10000;
+                PRAGMA synchronous = NORMAL;
                 CREATE TABLE IF NOT EXISTS pages (
                     url TEXT PRIMARY KEY, body BLOB NOT NULL, etag TEXT NOT NULL,
                     modified TEXT NOT NULL, fetched INTEGER NOT NULL);",
