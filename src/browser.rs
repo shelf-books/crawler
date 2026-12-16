@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, oneshot};
 
-const TABS: usize = 8;
+const TABS: usize = 2;
 const PAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const SETTLE: Duration = Duration::from_millis(800);
 const BLOCKED: [&str; 14] = [
@@ -208,5 +208,13 @@ impl Browser {
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
