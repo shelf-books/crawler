@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 const RERUN_AFTER: i64 = 90 * 86400;
 const RETRY_PARTIAL: i64 = 86400;
-const MAX_WAITING: usize = 2;
+const MAX_WAIT: Duration = Duration::from_secs(60);
 const CLAIM_BATCH: usize = 64;
 const MAX_BACKOFF: Duration = Duration::from_secs(600);
 const BREAK_AFTER: u32 = 6;
@@ -127,6 +127,12 @@ impl Queue {
         Ok(targets.collect())
     }
 
+    pub fn release(&self, target: &Target) {
+        let connection = self.connection.lock().unwrap();
+        let update = "UPDATE queue SET claimed = 0 WHERE kind = ? AND id = ?";
+        let _ = connection.execute(update, params![target.kind.name(), target.id]);
+    }
+
     pub fn finish(&self, target: &Target, complete: bool) {
         let done = match complete {
             true => now(),
@@ -175,6 +181,7 @@ pub enum Outcome {
 #[derive(Default)]
 struct HostState {
     next: Option<Instant>,
+    spacing: Duration,
     failures: u32,
     closed_until: Option<Instant>,
     served: u64,
@@ -227,10 +234,12 @@ impl Hosts {
 
     pub fn busy(&self, name: &str) -> bool {
         let hosts = self.0.lock().unwrap();
-        let waiting = hosts
-            .get(name)
-            .map(|host| host.waiting.load(Ordering::Relaxed));
-        waiting.is_some_and(|waiting| waiting >= MAX_WAITING)
+        let Some(host) = hosts.get(name) else {
+            return false;
+        };
+        let waiting = host.waiting.load(Ordering::Relaxed) as u32;
+        let spacing = host.state.lock().unwrap().spacing;
+        spacing * (waiting + 1) >= MAX_WAIT
     }
 
     pub fn served(&self) -> Vec<(String, u64)> {
@@ -276,7 +285,9 @@ impl Turn {
             state.closed_until = Some(now + BREAK_FOR);
         }
         let backoff = self.delay * 2u32.pow(state.failures.min(10));
-        state.next = Some(now + backoff.min(MAX_BACKOFF).max(wait));
+        let spacing = backoff.min(MAX_BACKOFF).max(wait);
+        state.spacing = spacing;
+        state.next = Some(now + spacing);
     }
 }
 
@@ -323,29 +334,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn reports_a_host_busy_when_its_line_is_long() {
+    async fn reports_a_host_busy_when_its_wait_is_long() {
         let hosts = Arc::new(Hosts::default());
-        let first = hosts.turn("books.example.org", Duration::ZERO).await;
-        assert!(!hosts.busy("books.example.org"));
-        let waiters: Vec<_> = (0..MAX_WAITING)
-            .map(|_| {
-                let hosts = hosts.clone();
-                tokio::spawn(async move {
-                    hosts
-                        .turn("books.example.org", Duration::ZERO)
-                        .await
-                        .is_some()
-                })
-            })
-            .collect();
+        let slow = Duration::from_secs(30);
+        let fast = Duration::from_secs(1);
+        hosts
+            .turn("slow.example.org", slow)
+            .await
+            .unwrap()
+            .done(Outcome::Done);
+        hosts
+            .turn("fast.example.org", fast)
+            .await
+            .unwrap()
+            .done(Outcome::Done);
+        let first = hosts.turn("slow.example.org", slow).await;
+        assert!(!hosts.busy("slow.example.org"));
+        let waiter = {
+            let hosts = hosts.clone();
+            tokio::spawn(
+                async move { hosts.turn("slow.example.org", slow).await.is_some() },
+            )
+        };
         tokio::task::yield_now().await;
-        assert!(hosts.busy("books.example.org"));
-        assert!(!hosts.busy("other.example.org"));
+        assert!(hosts.busy("slow.example.org"));
+        assert!(!hosts.busy("fast.example.org"));
+        assert!(!hosts.busy("new.example.org"));
         drop(first);
-        for waiter in waiters {
-            assert!(waiter.await.unwrap());
-        }
-        assert!(!hosts.busy("books.example.org"));
+        assert!(waiter.await.unwrap());
     }
 
     #[tokio::test(start_paused = true)]

@@ -46,17 +46,20 @@ impl Crawler {
         }
     }
 
-    pub async fn run(&self, target: &Target) -> (usize, bool) {
+    pub async fn run(&self, target: &Target) -> Option<(usize, bool)> {
         let mut target = target.clone();
         let mut visited = HashSet::new();
         let mut saved = 0;
         let mut complete = true;
-        for _ in 0..ROUNDS {
+        for round in 0..ROUNDS {
             let mut planned = visits(&self.sites, &target);
             planned.retain(|(_, url)| visited.insert(url.clone()));
             let busy = |(_, url): &(usize, String)| self.fetcher.busy(address(url));
             complete &= !planned.iter().any(busy);
             planned.retain(|visit| !busy(visit));
+            if round == 0 && planned.is_empty() && !complete {
+                return None;
+            }
             if planned.is_empty() {
                 break;
             }
@@ -79,7 +82,7 @@ impl Crawler {
                 }
             }
         }
-        (saved, complete)
+        Some((saved, complete))
     }
 
     fn save(&self, site: &str, target: &Target, entities: &[Entity]) -> usize {

@@ -17,6 +17,7 @@ use std::time::Duration;
 const CATALOGUE_CHECK: Duration = Duration::from_secs(600);
 const METRICS: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(60);
+const BUSY: Duration = Duration::from_secs(5);
 
 struct Settings {
     database: String,
@@ -104,7 +105,11 @@ impl Service {
                 tokio::time::sleep(IDLE).await;
                 continue;
             };
-            let (saved, complete) = self.crawler.run(&target).await;
+            let Some((saved, complete)) = self.crawler.run(&target).await else {
+                self.queue.release(&target);
+                tokio::time::sleep(BUSY).await;
+                continue;
+            };
             self.queue.finish(&target, complete);
             if saved > 0 {
                 eprintln!(
