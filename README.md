@@ -100,6 +100,12 @@ and one line in `sites::all()`.
 - A headless Chromium is started only for pages that a plain request cannot get (blocked
   or almost empty answers, as with pages that need JavaScript). It uses the same
   User-Agent and loads no images, fonts or media.
+- ISFDB pages need a browser-solved Cloudflare clearance. Chromium solves the challenge
+  once (ticking its checkbox if one is shown) and the clearance cookies are kept per host
+  in SQLite until they expire. Requests then send those cookies with the browser's exact
+  User-Agent, at least 3 s apart; when they are challenged again, the clearance is
+  solved anew, and pages are read through the solving browser tab if that keeps
+  happening.
 
 The plain client is reqwest with rustls. Clients that copy a browser's TLS fingerprint
 need BoringSSL, a C build, and are not used.

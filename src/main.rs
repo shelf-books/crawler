@@ -1,5 +1,6 @@
 mod browser;
 mod catalogue;
+mod clearance;
 mod crawl;
 mod dump;
 mod fetch;

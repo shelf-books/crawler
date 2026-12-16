@@ -1,4 +1,5 @@
 use crate::browser::Browser;
+use crate::clearance::{self, Clearances};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -48,6 +49,7 @@ pub struct Fetcher {
     cache: Mutex<Connection>,
     browser_program: String,
     browser: Mutex<Option<Arc<Browser>>>,
+    clearances: Clearances,
 }
 
 pub fn now() -> i64 {
@@ -213,6 +215,7 @@ impl Fetcher {
             cache: Mutex::new(cache),
             browser_program: browser_program.into(),
             browser: Mutex::default(),
+            clearances: Clearances::new(database, browser_program),
         }
     }
 
@@ -237,7 +240,8 @@ impl Fetcher {
         if !allowed(&robots, url) {
             return None;
         }
-        let delay = robots.delay.clamp(MIN_DELAY, MAX_DELAY);
+        let delay = robots.delay.max(clearance::delay(&host(url)));
+        let delay = delay.clamp(MIN_DELAY, MAX_DELAY);
         tokio::time::sleep_until((*last + delay).into()).await;
         let body = self.fetch(url, cached).await;
         *last = Instant::now();
@@ -245,6 +249,11 @@ impl Fetcher {
     }
 
     async fn fetch(&self, url: &str, cached: Option<Cached>) -> Option<String> {
+        if clearance::needed(&host(url)) {
+            let body = self.clearances.get(&self.client, url).await?;
+            self.store(url, &body, "", "");
+            return Some(body);
+        }
         let mut request = self.client.get(url);
         if let Some(cached) = &cached {
             if !cached.etag.is_empty() {
@@ -388,7 +397,7 @@ impl Fetcher {
     }
 }
 
-async fn read_text(mut response: Response) -> Option<String> {
+pub async fn read_text(mut response: Response) -> Option<String> {
     let response_ok = response.status().is_success();
     let content_type = response.headers().get("content-type");
     let content_type = content_type

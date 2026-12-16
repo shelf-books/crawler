@@ -68,6 +68,7 @@ impl Browser {
                 "--blink-settings=imagesEnabled=false",
                 "--lang=en-US",
                 "--log-level=3",
+                "--disable-blink-features=AutomationControlled",
             ])
             .arg(format!("--user-agent={agent}"))
             .arg(format!("--user-data-dir={profile}"))
@@ -126,7 +127,7 @@ impl Browser {
             .is_ok_and(|status| status.is_none())
     }
 
-    async fn call(
+    pub async fn call(
         &self,
         session: Option<&str>,
         method: &str,
