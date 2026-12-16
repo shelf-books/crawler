@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, clean, first_text, language_code};
 use super::{query_id, select, text, year_in};
 use scraper::{ElementRef, Html};
@@ -18,23 +19,28 @@ impl Site for Isfdb {
     }
 
     fn urls(&self, target: &Target) -> Vec<String> {
-        let (prefix, script) = match target.kind {
-            Kind::Book => ("isfdb-title", "title"),
-            _ => ("isfdb-author", "ea"),
-        };
-        let ids = target.link_ids(prefix);
-        ids.map(|id| format!("{ROOT}/{script}.cgi?{id}")).collect()
+        let titles = target.link_ids("isfdb-title").map(|id| ("title", id));
+        let authors = target.link_ids("isfdb-author").map(|id| ("ea", id));
+        let pages = titles.chain(authors);
+        pages
+            .map(|(script, id)| format!("{ROOT}/{script}.cgi?{id}"))
+            .collect()
     }
 
     fn parse(&self, url: &str, body: &str) -> Page {
         let document = Html::parse_document(body);
-        let entities = match url.contains("/ea.cgi") {
-            true => vec![author(url, &document)],
-            false => title(url, &document),
-        };
+        if url.contains("/ea.cgi") {
+            return Page {
+                entities: vec![author(url, &document)],
+                links: Vec::new(),
+            };
+        }
+        let entities = title(url, &document);
+        let authors = entities[0].facts.iter().filter(|fact| fact.field == AUTHOR);
+        let links = authors.map(|fact| format!("isfdb-author:{}", fact.detail));
         Page {
+            links: links.collect(),
             entities,
-            links: Vec::new(),
         }
     }
 }
@@ -86,14 +92,30 @@ fn title(url: &str, document: &Html) -> Vec<Entity> {
     for field in fields(document) {
         let value = field.value.as_str();
         match field.label.as_str() {
-            "Title" => book.add("title", value, ""),
-            "Date" => book.add("first_published", value, ""),
-            "Type" => book.add("form", &value.to_lowercase(), ""),
-            "Language" => book.add("language", language_code(value), ""),
-            "Length" => book.add("length", value, ""),
-            "Author" | "Authors" => {
+            "Title" => book.add(TITLE, value, ""),
+            "Date" => book.add(FIRST_PUBLISHED, &date(value), ""),
+            "Type" => book.add(FORM, &value.to_lowercase(), ""),
+            "Language" => book.add(LANGUAGE, language_code(value), ""),
+            "Length" => book.add(FORM, &value.to_lowercase(), ""),
+            "User Rating" => rating(value, &mut book),
+            "Variant Title of" => {
                 for link in &field.elements {
-                    book.add("author", &text(*link), &linked_id(*link));
+                    book.add(WORK, &text(*link), &linked_id(*link));
+                }
+            }
+            "Webpages" => webpages(&field, &mut book),
+            "Author" | "Authors" | "Editor" | "Editors" => {
+                let role = if field.label.starts_with("Editor") {
+                    EDITOR
+                } else {
+                    AUTHOR
+                };
+                for link in field
+                    .elements
+                    .iter()
+                    .filter(|link| !linked_id(**link).is_empty())
+                {
+                    book.add(role, &text(*link), &linked_id(*link));
                 }
             }
             "Series" => {
@@ -101,19 +123,67 @@ fn title(url: &str, document: &Html) -> Vec<Entity> {
                 let id = id.unwrap_or_default();
                 let url = format!("{ROOT}/pe.cgi?{id}");
                 let mut series = Entity::new(Kind::Series, &id, &url);
-                series.add("title", value, "");
+                series.add(TITLE, value, "");
                 entities.push(series);
-                book.add("series", value, &id);
+                book.add(SERIES, value, &id);
             }
-            "Series Number" => book.add("series_position", value, ""),
+            "Series Number" => {
+                let id = book.facts.iter().find(|fact| fact.field == SERIES);
+                let id = id.map(|fact| fact.detail.clone()).unwrap_or_default();
+                book.add(SERIES_POSITION, value, &id);
+            }
             "Current Tags" => tags(value, &mut book),
             _ => {}
         }
     }
     translations(document, &mut book);
     awards(document, &mut book);
+    publications(document, &mut book);
     entities.insert(0, book);
     entities
+}
+
+fn rating(value: &str, book: &mut Entity) {
+    let Some((average, votes)) = value.split_once(" (") else {
+        return;
+    };
+    book.add(RATING, &number(average), "10");
+    book.add(RATINGS_COUNT, &number(votes), "");
+}
+
+fn webpages(field: &Field, entity: &mut Entity) {
+    for link in &field.elements {
+        let href = link.value().attr("href").unwrap_or_default();
+        entity.add(WEBSITE, href, "");
+    }
+}
+
+fn publications(document: &Html, book: &mut Entity) {
+    let tables = select(document.root_element(), "table.publications");
+    let Some(table) = tables.first() else { return };
+    let headers: Vec<String> = select(*table, "th").into_iter().map(text).collect();
+    let column = |name: &str| headers.iter().position(|header| header.starts_with(name));
+    let rows = select(*table, "tr");
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| !select(*row, "td").is_empty())
+        .collect();
+    book.add(EDITIONS_COUNT, &rows.len().to_string(), "");
+    for row in rows {
+        let cells: Vec<String> = select(row, "td").into_iter().map(text).collect();
+        let cell = |name: &str| column(name).and_then(|index| cells.get(index).cloned());
+        let (field, digits) = isbn(&cell("ISBN").unwrap_or_default());
+        book.add(field, &digits, "");
+        let publisher = cell("Publisher").unwrap_or_default();
+        book.add(
+            PUBLISHER,
+            publisher.split(" / ").next().unwrap_or_default(),
+            "",
+        );
+        book.add(FORMAT, &cell("Format").unwrap_or_default(), "");
+    }
+    book.facts
+        .retain(|fact| fact.field != EDITIONS_COUNT || fact.value != "0");
 }
 
 fn tags(value: &str, book: &mut Entity) {
@@ -123,7 +193,7 @@ fn tags(value: &str, book: &mut Entity) {
         };
         let count: u32 = count.trim_end_matches(')').trim().parse().unwrap_or(0);
         if count >= 2 {
-            book.add("tag", name, &count.to_string());
+            book.add(TAG, name, &count.to_string());
         }
     }
 }
@@ -144,7 +214,7 @@ fn translations(document: &Html, book: &mut Entity) {
             let code = language_code(&text(*language));
             let name = first_text(*title, "a").unwrap_or_else(|| text(*title));
             let year = year_in(&text(*year));
-            book.add("translated_title", &name, &format!("{code} {year}"));
+            book.add(TRANSLATION, &name, &format!("{code} {year}"));
         }
     }
 }
@@ -157,7 +227,7 @@ fn awards(document: &Html, book: &mut Entity) {
     let Some(awards) = found else { return };
     for row in select(awards, "tr") {
         let cells = select(row, "td");
-        let [place, award, ..] = cells.as_slice() else {
+        let [place, award, rest @ ..] = cells.as_slice() else {
             continue;
         };
         let place = first_text(*place, "a").unwrap_or_default();
@@ -165,12 +235,13 @@ fn awards(document: &Html, book: &mut Entity) {
         let Some((year, name)) = award.split_once(' ') else {
             continue;
         };
-        let result = if place == "Win" || place == "1" {
-            "won"
-        } else {
-            "nominated"
-        };
-        book.add("award", name, &format!("{result} {}", year_in(year)));
+        let won = place == "Win" || place == "1";
+        let category = rest.first().map(|cell| text(*cell)).unwrap_or_default();
+        book.add(
+            AWARD,
+            name,
+            &super::fields::award(won, &year_in(year), &category),
+        );
     }
 }
 
@@ -179,20 +250,17 @@ fn author(url: &str, document: &Html) -> Entity {
     for field in fields(document) {
         let value = field.value.as_str();
         match field.label.as_str() {
-            "Author" => author.add("name", value, ""),
-            "Legal Name" => author.add("legal_name", value, ""),
-            "Birthplace" => author.add("birthplace", value, ""),
-            "Birthdate" => author.add("born", value, ""),
-            "Date of Death" => author.add("died", value, ""),
-            "Language" => author.add("language", language_code(value), ""),
-            "Webpages" => {
-                for link in &field.elements {
-                    author.add("link", link.value().attr("href").unwrap_or_default(), "");
-                }
-            }
-            "Used These Alternate Names" => {
+            "Author" => author.add(NAME, value, ""),
+            "Legal Name" => author.add(LEGAL_NAME, value, ""),
+            "Birthplace" => author.add(BIRTHPLACE, value, ""),
+            "Birthdate" => author.add(BORN, &date(value), ""),
+            "Date of Death" => author.add(DIED, &date(value), ""),
+            "Language" => author.add(LANGUAGE, language_code(value), ""),
+            "Webpages" => webpages(&field, &mut author),
+            "Author Tags" => tags(value, &mut author),
+            "Used These Alternate Names" | "Alternate Names" => {
                 for element in &field.elements {
-                    author.add("pseudonym", &text(*element), &linked_id(*element));
+                    author.add(PSEUDONYM, &text(*element), &linked_id(*element));
                 }
             }
             _ => {}
@@ -215,21 +283,33 @@ mod tests {
             <li><b>Type:</b> NOVEL
             <li><b>Series:</b> <a href="pe.cgi?55">Orchards</a>
             <li><b>Series Number:</b> 1
+            <li><b>User Rating:</b> 8.17 (6 votes)
             <li><b>Current Tags:</b> fantasy (5), dull (1)
             </ul></div>
             <div class="ContentBox"><h3>Awards</h3><table><tr>
             <td><a href="/x">Win</a></td><td><a href="/x">1988 Lantern Prize</a></td>
-            </tr></table></div>"#;
+            <td>Best Novel</td></tr></table></div>
+            <table class="publications"><tr><th>Title</th><th>Publisher/Pub. Series</th>
+            <th>ISBN/Catalog ID</th><th>Format</th></tr>
+            <tr><td>The Glass Orchard</td><td>Northmark House / Lanterns</td>
+            <td>978-0-00-000000-1</td><td>tp</td></tr></table>"#;
         let page = Isfdb.parse("https://www.isfdb.org/cgi-bin/title.cgi?4242", html);
         let book = &page.entities[0];
         assert_eq!(book.id, "4242");
         assert!(book.has("author", "Mira Holloway", "901"));
         assert!(book.has("form", "novel", ""));
         assert!(book.has("series", "Orchards", "55"));
-        assert!(book.has("series_position", "1", ""));
+        assert!(book.has("series_position", "1", "55"));
+        assert!(book.has("first_published", "1987-03", ""));
+        assert!(book.has("rating", "8.17", "10"));
+        assert!(book.has("ratings_count", "6", ""));
+        assert!(book.has("isbn13", "9780000000001", ""));
+        assert!(book.has("publisher", "Northmark House", ""));
+        assert!(book.has("editions_count", "1", ""));
+        assert_eq!(page.links, ["isfdb-author:901"]);
         assert!(book.has("tag", "fantasy", "5"));
         assert!(!book.has("tag", "dull", "1"));
-        assert!(book.has("award", "Lantern Prize", "won 1988"));
+        assert!(book.has("award", "Lantern Prize", "won 1988 Best Novel"));
         assert_eq!(page.entities[1].id, "55");
     }
 
@@ -243,7 +323,7 @@ mod tests {
             </ul></div>"#;
         let page = Isfdb.parse("https://www.isfdb.org/cgi-bin/ea.cgi?901", html);
         let author = &page.entities[0];
-        assert!(author.has("born", "12 May 1950", ""));
+        assert!(author.has("born", "1950-05-12", ""));
         assert!(author.has("pseudonym", "M. H. Lowe", "902"));
     }
 }

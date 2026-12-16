@@ -1,4 +1,5 @@
 mod fantlab;
+pub mod fields;
 mod goodreads;
 mod isfdb;
 mod wikidata;
@@ -80,7 +81,8 @@ impl Entity {
             value: clean(value),
             detail: clean(detail),
         };
-        if !fact.value.is_empty() && !self.facts.contains(&fact) {
+        let empty = fact.field.is_empty() || fact.value.is_empty();
+        if !empty && !self.facts.contains(&fact) {
             self.facts.push(fact);
         }
     }
@@ -144,6 +146,10 @@ pub fn language_code(name: &str) -> &'static str {
         .iter()
         .find(|(english, _)| *english == name.trim());
     found.map_or("", |(_, code)| code)
+}
+
+pub fn is_language(code: &str) -> bool {
+    LANGUAGES.iter().any(|(_, known)| *known == code)
 }
 
 pub fn clean(text: &str) -> String {

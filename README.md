@@ -27,15 +27,51 @@ sites for the [Shelf](https://shlf.bid) catalogue, and publishes them as static 
 
 | Site | Pages | Facts |
 | --- | --- | --- |
-| Wikidata | item pages | labels, short descriptions, titles, authors, dates, pages, ISBNs, genres, subjects, series, awards, setting, birth and death, places, pseudonyms, ids of the other sites |
-| Goodreads | book and author pages | titles, original titles, dates, publisher, pages, format, ISBNs, language, genres, series and position, awards, places, characters, rating and counts, authors; birth, death, genres, influences, website |
-| ISFDB | title and author pages | title, date, type, length, authors, series and number, tags, translations, awards; legal name, birth, death, language, alternate names, web pages |
-| FantLab | work and author API | Russian and original titles, year, type, rating and votes, genres, awards, cycles; names, birth, death, country |
+| Wikidata | item pages (`/wiki/Q…`; the API and `Special:EntityData` are closed to crawlers by robots.txt) | labels, descriptions and aliases, Wikipedia titles in the catalogue languages, monolingual titles, authors, translators, illustrators, editors, dates, pages, ISBNs, publisher, form, genres, subjects, series with ordinal (P179 + P1545), follows and followed by, awards and nominations with year (P585) and category, characters, settings, period, editions count, cover; birth and death, places, nationality, gender, occupations, pseudonyms, influences, website, image; ids of other sites |
+| Goodreads | book and author pages | edition title, language, dates, publisher, pages, format, ISBNs, cover, genres, work id, original title, rating and counts, awards with year and category, places, characters, authors, translators, illustrators, editors, series and position; author name, image, birth, death, birthplace, genres, influences, website, rating and counts, works and followers |
+| ISFDB | title and author pages | title, date, type and length, language, authors, editors, series and number, tags with counts, user rating and votes, variant of, translations, awards with year and category, publications (count, ISBNs, publishers, formats), web pages; legal name, birth, death, language, alternate names, tags, web pages |
+| FantLab | work and author API | Russian, original and other titles, original language, year, type, rating, votes and reviews, editions count, cover, authors, genres, setting, period, audience and tags with votes, awards with year and category, translations and translators, ISBNs and publishers of editions, cycles; names, birth, death, country, gender, image, pseudonyms, sites, works and editions count |
 
 Each entity keeps the site's own id and URL. Long texts such as blurbs, reviews and
 biographies are never copied: only short facts and the short descriptions of Wikidata.
 Sources that the catalogue already imports from dumps (Open Library, Wikipedia, national
 libraries) are not crawled.
+
+## Fields
+
+All sites use the field names of `src/sites/fields.rs`. A fact is `field`, `value` and an
+optional `detail`:
+
+| Field | Value | Detail |
+| --- | --- | --- |
+| `title`, `alt_title`, `subtitle`, `original_title`, `name`, `alt_name`, `original_name`, `description` | text | language code |
+| `translation` | translated title | `<language> <year>` |
+| `wikipedia` | article title | language code |
+| `author`, `translator`, `illustrator`, `editor`, `pseudonym`, `influence` | name | the person's id on the same site |
+| `series` | series name | series id |
+| `series_position` | number as given (`1`, `2.5`) | series id |
+| `award` | award name | `won\|nominated <year> <category>` |
+| `rating` | average | scale (`5` or `10`) |
+| `ratings_count`, `reviews_count`, `editions_count`, `works_count`, `followers_count`, `pages` | number | |
+| `genre`, `tag`, `setting`, `period`, `audience`, `character` | name | site id or vote count |
+| `first_published`, `published`, `born`, `died` | ISO date (`1987`, `1987-03`, `1987-03-03`) | |
+| `isbn13`, `isbn10` | digits only | |
+| `language`, `original_language` | language code | |
+| `gender` | `male`, `female` or the site's label | |
+| `cover`, `image`, `website` | URL | |
+| `link` | `<site>:<id>` of the same entity elsewhere | |
+
+Other fields (`publisher`, `format`, `form`, `subject`, `follows`, `followed_by`,
+`based_on`, `work`, `country`, `nationality`, `birthplace`, `deathplace`, `occupation`,
+`notable_work`, `part`, `legal_name`) hold plain text. Wikidata values that are items
+carry the English label as value and the item id (`Q…`) as detail.
+
+Links found on a page are followed in the next round: Wikidata gives `goodreads-book`,
+`goodreads-author`, `isfdb-title`, `isfdb-author`, `fantlab-work`, `fantlab-author` and
+the items of authors and series (`wikidata:Q…`); book pages of Goodreads, ISFDB and
+FantLab give their authors. Ids of sites that are not crawled (`openlibrary`, `viaf`,
+`isni`, `loc`, `gnd`, `bnf`, `librarything-work`, `librarything-author`, `oclc-work`,
+`goodreads-work`, `goodreads-series`, `isfdb-series`) are kept as `link` facts.
 
 Adding a site means one file in `src/sites/` implementing `Site`:
 
