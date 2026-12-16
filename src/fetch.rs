@@ -96,6 +96,18 @@ pub fn now() -> i64 {
     elapsed.map_or(0, |time| time.as_secs() as i64)
 }
 
+pub fn section(url: &str) -> String {
+    let Ok(parsed) = Url::parse(url) else {
+        return String::new();
+    };
+    let first = parsed.path().split('/').find(|part| !part.is_empty());
+    format!(
+        "{}/{}",
+        parsed.host_str().unwrap_or_default(),
+        first.unwrap_or_default()
+    )
+}
+
 pub fn host(url: &str) -> String {
     let parsed = Url::parse(url).ok();
     parsed
@@ -318,6 +330,14 @@ impl Fetcher {
     }
 
     async fn fetch(&self, url: &str, cached: Option<&Cached>) -> Fetched {
+        let section = format!("render {}", section(url));
+        if self.clearances.protects(&section) {
+            let Some(body) = self.rendered(url).await.filter(|body| !thin(body)) else {
+                return Fetched::Failed;
+            };
+            self.store(url, &body, "", "");
+            return Fetched::Page(body);
+        }
         if self.clearances.protects(&host(url)) {
             let Some(body) = self.clearances.get(url).await else {
                 return Fetched::Missing;
@@ -382,6 +402,7 @@ impl Fetcher {
             return Fetched::Page(body);
         }
         if let Some(body) = self.rendered(url).await.filter(usable) {
+            self.clearances.protect(&section);
             self.store(url, &body, "", "");
             return Fetched::Page(body);
         }
@@ -752,6 +773,13 @@ mod tests {
         assert!(!allowed(&robots, "https://example.org/files/a.pdf"));
         assert!(allowed(&robots, "https://example.org/files/a.pdf.html"));
         assert!(allowed(&robots, "https://example.org/book/show/1"));
+    }
+
+    #[test]
+    fn groups_pages_by_host_and_first_folder() {
+        let author = "https://books.example.org/author/show/7.Ada_Quill";
+        assert_eq!(section(author), "books.example.org/author");
+        assert_eq!(section("https://books.example.org/"), "books.example.org/");
     }
 
     #[test]
