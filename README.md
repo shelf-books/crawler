@@ -145,12 +145,11 @@ and one line in `sites::all()`.
   almost empty answers, as with pages that need JavaScript). It uses the same
   User-Agent, loads no images, fonts or media, opens at most two tabs and is closed after
   five idle minutes.
-- ISFDB pages need a browser-solved Cloudflare clearance. Chromium solves the challenge
-  once (ticking its checkbox if one is shown) and the clearance cookies are kept per host
-  in SQLite until they expire. Requests then send those cookies with the browser's exact
-  User-Agent, at least 3 s apart; when they are challenged again, the clearance is
-  solved anew, and pages are read through the solving browser tab if that keeps
-  happening.
+- Hosts that answer with a Cloudflare challenge or a Cloudflare 403 are remembered and
+  read through [cloudflare-skip](https://crates.io/crates/cloudflare-skip): Chromium
+  solves the challenge once, the clearance is kept per host in SQLite until it expires,
+  and requests send its cookies with the browser's exact User-Agent, at least 3 s apart.
+  Other challenge pages (AWS WAF, CAPTCHAs) count as blocked and are never cached.
 
 ## Resources
 

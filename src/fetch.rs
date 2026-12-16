@@ -1,6 +1,6 @@
 use crate::browser::Browser;
-use crate::clearance::{self, Clearances};
 use crate::schedule::{Hosts, Outcome};
+use cloudflare_skip::{Clearance, Session};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -15,7 +15,7 @@ use reqwest::header::{
 };
 use reqwest::{Client, Response, StatusCode, Url};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -254,14 +254,14 @@ impl Fetcher {
             )
             .expect("pages table");
         Fetcher {
-            client,
+            client: client.clone(),
             hosts: Hosts::default(),
             pages: Arc::new(Semaphore::new(PAGES_IN_MEMORY)),
             robots: Mutex::default(),
             cache: Mutex::new(cache),
             browser_program: browser_program.into(),
             browser: Mutex::default(),
-            clearances: Clearances::new(database, browser_program),
+            clearances: Clearances::new(database, browser_program, client),
         }
     }
 
@@ -319,7 +319,7 @@ impl Fetcher {
 
     async fn fetch(&self, url: &str, cached: Option<&Cached>) -> Fetched {
         if self.clearances.protects(&host(url)) {
-            let Some(body) = self.clearances.get(&self.client, url).await else {
+            let Some(body) = self.clearances.get(url).await else {
                 return Fetched::Missing;
             };
             self.store(url, &body, "", "");
@@ -363,9 +363,9 @@ impl Fetcher {
             None => None,
         };
         let text = body.as_deref().unwrap_or_default();
-        if clearance::cloudflare_challenge(&mitigated, &server, status, text) {
+        if cloudflare_challenge(&mitigated, &server, status, text) {
             self.clearances.protect(&host(url));
-            let Some(body) = self.clearances.get(&self.client, url).await else {
+            let Some(body) = self.clearances.get(url).await else {
                 return Fetched::Missing;
             };
             self.store(url, &body, "", "");
@@ -583,9 +583,161 @@ pub fn blocks(rule: &str, path: &str) -> bool {
     !anchored || rest.is_empty()
 }
 
+const CLEARANCE_DELAY: Duration = Duration::from_secs(3);
+const MARKERS: [&str; 2] = ["_cf_chl_opt", "<title>Just a moment"];
+
+pub struct Clearances {
+    enabled: bool,
+    session: Session,
+    database: Mutex<Connection>,
+    protected: Mutex<HashSet<String>>,
+}
+
+pub fn cloudflare_challenge(
+    mitigated: &str,
+    server: &str,
+    status: u16,
+    body: &str,
+) -> bool {
+    if mitigated == "challenge" {
+        return true;
+    }
+    let challenged = MARKERS.iter().any(|marker| body.contains(marker));
+    server == "cloudflare" && (status == 403 || matches!(status, 429 | 503) && challenged)
+}
+
+impl Clearances {
+    pub fn new(database: &str, program: &str, client: Client) -> Clearances {
+        let connection = Connection::open(database).expect("open database");
+        connection
+            .execute_batch(
+                "PRAGMA busy_timeout = 10000;
+                CREATE TABLE IF NOT EXISTS clearances (host TEXT PRIMARY KEY, clearance TEXT);
+                CREATE TABLE IF NOT EXISTS protected (host TEXT PRIMARY KEY);",
+            )
+            .expect("clearance tables");
+        let protected = connection
+            .prepare("SELECT host FROM protected")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<HashSet<String>, _>>()
+            })
+            .expect("protected hosts");
+        Clearances {
+            enabled: !program.is_empty(),
+            session: Session::with_client(client),
+            database: Mutex::new(connection),
+            protected: Mutex::new(protected),
+        }
+    }
+
+    pub fn protects(&self, host: &str) -> bool {
+        self.protected.lock().unwrap().contains(host)
+    }
+
+    pub fn delay(&self, host: &str) -> Duration {
+        if self.protects(host) {
+            CLEARANCE_DELAY
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    pub fn protect(&self, host: &str) {
+        if !self.protected.lock().unwrap().insert(host.to_string()) {
+            return;
+        }
+        let database = self.database.lock().unwrap();
+        let insert = "INSERT OR IGNORE INTO protected (host) VALUES (?1)";
+        database.execute(insert, params![host]).ok();
+    }
+
+    pub async fn get(&self, url: &str) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        let host = host(url);
+        if self.session.clearance(&host).is_none()
+            && let Some(stored) = self.stored(&host)
+        {
+            self.session.insert(&host, stored);
+        }
+        let page = self.session.get(url).await.ok()?;
+        if let Some(clearance) = self.session.clearance(&host) {
+            self.store(&host, &clearance);
+        }
+        (page.status < 400).then_some(page.body)
+    }
+
+    fn stored(&self, host: &str) -> Option<Clearance> {
+        let database = self.database.lock().unwrap();
+        let select = "SELECT clearance FROM clearances WHERE host = ?1";
+        let text: Option<String> = database
+            .query_row(select, params![host], |row| row.get(0))
+            .optional()
+            .ok()
+            .flatten();
+        let clearance: Clearance = serde_json::from_str(&text?).ok()?;
+        (!clearance.expired()).then_some(clearance)
+    }
+
+    fn store(&self, host: &str, clearance: &Clearance) {
+        let Ok(text) = serde_json::to_string(clearance) else {
+            return;
+        };
+        let database = self.database.lock().unwrap();
+        let insert =
+            "INSERT OR REPLACE INTO clearances (host, clearance) VALUES (?1, ?2)";
+        database.execute(insert, params![host, text]).ok();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembers_hosts_and_clearances() {
+        let database = std::env::temp_dir().join("crawler-clearance-test.db");
+        std::fs::remove_file(&database).ok();
+        let path = database.to_str().unwrap();
+        let clearances = Clearances::new(path, "chromium", Client::new());
+        assert_eq!(clearances.delay("books.example.org"), Duration::ZERO);
+        clearances.protect("books.example.org");
+        let reopened = Clearances::new(path, "chromium", Client::new());
+        assert!(reopened.protects("books.example.org"));
+        assert_eq!(reopened.delay("books.example.org"), CLEARANCE_DELAY);
+        let clearance = Clearance {
+            cookies: "cf_clearance=abc".into(),
+            user_agent: "Mozilla/5.0".into(),
+            expires: i64::MAX,
+        };
+        reopened.store("books.example.org", &clearance);
+        assert_eq!(reopened.stored("books.example.org"), Some(clearance));
+        std::fs::remove_file(&database).ok();
+    }
+
+    #[test]
+    fn blocks_only_other_challenges() {
+        let aws = "<script>window.awsWafCookieDomainList = [];</script>";
+        assert!(crate::browser::challenge(aws));
+        assert!(!crate::browser::challenge(
+            "<title>Just a moment...</title>"
+        ));
+    }
+
+    #[test]
+    fn recognises_cloudflare_challenges() {
+        let page = "<html><title>Just a moment...</title></html>";
+        assert!(cloudflare_challenge("challenge", "", 403, ""));
+        assert!(cloudflare_challenge("", "cloudflare", 403, page));
+        assert!(cloudflare_challenge("", "cloudflare", 403, "Forbidden"));
+        assert!(cloudflare_challenge("", "cloudflare", 503, page));
+        assert!(!cloudflare_challenge("", "cloudflare", 503, "Busy"));
+        assert!(!cloudflare_challenge("", "cloudflare", 200, page));
+        assert!(!cloudflare_challenge("", "nginx", 403, page));
+    }
 
     #[test]
     fn reads_robots_rules_for_everyone_and_us() {

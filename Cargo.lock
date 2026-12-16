@@ -235,6 +235,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloudflare-skip"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b316f39b039dc16313326d980618796740cc9d39909322e18322466bac3354c3"
+dependencies = [
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -306,6 +320,7 @@ name = "crawler"
 version = "0.1.0"
 dependencies = [
  "catalogue",
+ "cloudflare-skip",
  "flate2",
  "futures",
  "hickory-resolver",
@@ -1474,7 +1489,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1727,7 +1742,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
