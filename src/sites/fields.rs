@@ -110,6 +110,12 @@ pub fn date(text: &str) -> String {
     }
 }
 
+pub fn day_first(text: &str) -> String {
+    let mut parts: Vec<&str> = text.trim().split(['/', '.']).collect();
+    parts.reverse();
+    date(&parts.join("-"))
+}
+
 pub fn millis_date(milliseconds: i64) -> String {
     crate::dump::date(milliseconds.div_euclid(1000))
 }
@@ -153,6 +159,8 @@ mod tests {
         assert_eq!(date("September 1937"), "1937-09");
         assert_eq!(date("1937"), "1937");
         assert_eq!(date("unknown"), "unknown");
+        assert_eq!(day_first("07/03/1959"), "1959-03-07");
+        assert_eq!(day_first("17.10.1936"), "1936-10-17");
         assert_eq!(number("13,042,134"), "13042134");
         assert_eq!(number("+310"), "310");
         assert_eq!(number("n/a"), "");

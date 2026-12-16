@@ -1,18 +1,23 @@
 mod archive;
 mod awards;
 mod babelio;
+mod bedetheque;
 mod bookbrainz;
 mod databazeknih;
 mod douban;
+mod fancyclopedia;
 mod fantlab;
 pub mod fields;
 mod goodreads;
 mod goodreads_series;
+mod hardcover;
 mod isfdb;
 mod isfdb_series;
 mod linked;
 mod literatura_lv;
 mod livelib;
+mod lubimyczytac;
+mod moly;
 mod noosfere;
 mod runeberg;
 mod senscritique;
@@ -146,10 +151,15 @@ pub fn all() -> Vec<Box<dyn Site>> {
         Box::new(databazeknih::Databazeknih),
         Box::new(literatura_lv::LiteraturaLv),
         Box::new(douban::Douban),
+        Box::new(bedetheque::Bedetheque),
+        Box::new(moly::Moly),
+        Box::new(fancyclopedia::Fancyclopedia),
+        Box::new(hardcover::Hardcover),
+        Box::new(lubimyczytac::Lubimyczytac),
     ]
 }
 
-pub const IDS: [(&str, &str); 23] = [
+pub const IDS: [(&str, &str); 29] = [
     ("P166", "award"),
     ("P1411", "nomination"),
     ("P8504", "sfadb"),
@@ -173,6 +183,12 @@ pub const IDS: [(&str, &str); 23] = [
     ("P10387", "databazeknih-author"),
     ("P11695", "literatura-lv"),
     ("P10319", "douban-work"),
+    ("P5491", "bedetheque-author"),
+    ("P8619", "bedetheque-series"),
+    ("P7207", "moly-book"),
+    ("P11739", "moly-author"),
+    ("P9307", "fancyclopedia"),
+    ("P14395", "lubimyczytac-book"),
 ];
 
 const LANGUAGES: [(&str, &str); 22] = [
@@ -226,6 +242,18 @@ pub fn select<'a>(element: ElementRef<'a>, css: &str) -> Vec<ElementRef<'a>> {
 
 pub fn first_text(element: ElementRef, css: &str) -> Option<String> {
     select(element, css).first().map(|found| text(*found))
+}
+
+pub fn definitions(element: ElementRef, css: &str) -> Vec<(String, String)> {
+    let terms = select(element, &format!("{css} dt"));
+    let pairs = terms.into_iter().filter_map(|term| {
+        let value = term.next_siblings().find_map(ElementRef::wrap)?;
+        Some((
+            text(term).trim_end_matches(':').trim().to_string(),
+            text(value),
+        ))
+    });
+    pairs.collect()
 }
 
 pub fn year_in(text: &str) -> String {

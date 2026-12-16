@@ -43,11 +43,16 @@ sites for the [Shelf](https://shlf.bid) catalogue, and publishes them as static 
 | Babelio | book and author pages (JSON-LD) | French titles, authors, date, pages, genres, rating; birth, death, places |
 | SensCritique | book and person pages (JSON-LD) | French titles, rating and votes; names, birth, death |
 | NooSFere | book, author and series pages | French and original titles, year, series, authors, tags; birth, death, places, country |
-| StoryGraph | book and author pages | pages, first year, genres, moods |
+| StoryGraph | book pages | title, authors, series and position, pages, first year, editions count, ISBN, format, language, publisher, genres, moods |
 | LiveLib | author pages | Russian name, birth, death, places, genres, languages, country |
 | Databáze knih | work and author pages | Czech title, authors, ISBN, rating and votes, series and number, genres, tags; birth, death, places |
 | literatura.lv | person pages | Latvian name, birth, death, places, roles |
 | Douban | works pages | Chinese title, number of editions, edition titles, translators, publishers |
+| Bédéthèque (BD Gest') | author and series pages | name, legal name, birth, death, country, roles, website, photo, series; French series title, genre, tags, first year, volumes, origin, writers, artists, albums |
+| Moly.hu | book and author pages | Hungarian title, series and number, rating and votes, genres, tags, original title, first year, editions count, ISBNs, publishers, translators, authors; name, nationality, birth, death, places, full name, gender, website, books count, series |
+| Fancyclopedia 3 | wiki pages | name or title, birth and death of people, image, categories |
+| Hardcover | book and author pages (the page state embedded in the HTML) | title, first date, pages, rating, ratings, reviews and editions counts, cover, ISBN, authors, translators, illustrators, series and position, genres and tags with counts; name, full name, birth and death years, image, books count, Wikipedia titles, website, genres |
+| Lubimyczytać | book and author pages | Polish title, authors, cover, rating and votes, publisher, category, format, date, pages, language, ISBN, original title, translator; name, occupation, birth, death, photo |
 
 Site ids come from Wikidata: its page of a work or author adds links such as
 `babelio-book:<id>` for the external ids above, `wikidata:<item>` for the series a work
@@ -63,14 +68,20 @@ Not crawled:
 | --- | --- |
 | Open Library, Wikipedia, Inventaire, national libraries, VIAF, ISNI, Gutenberg, Google Books, Amazon | the catalogue imports their dumps |
 | Aladin | robots.txt disallows everything for other crawlers |
-| LibraryThing, Fantastic Fiction, Bédéthèque (BD Gest'), Fancyclopedia, Reactor (Tor.com), Moly.hu, Hardcover | every page answers with a bot challenge or a block page, even to the browser fallback |
-| Kitapyurdu, Bokus, Adlibris, Booker Prizes | block plain requests (403 or 429) and have no Wikidata ids for works |
-| Lubimyczytać | few Wikidata ids and its search results are rendered by JavaScript |
-| Bookmeter | no Wikidata ids and no search without JavaScript |
+| Fantastic Fiction | answers with an AWS WAF CAPTCHA |
+| Babelio | answers with its own CAPTCHA; its parser stays for when pages can be fetched |
+| LibraryThing | the Cloudflare firewall blocks every page (403), and robots.txt only allows `/work/N/t/Slug` |
+| Reactor (Tor.com) | the Cloudflare firewall blocks every page ("you have been blocked") |
+| Bokus, Adlibris | every page answers with the Vercel security checkpoint |
+| Booker Prizes | pages do not load, and there are no Wikidata ids for works |
+| Kitapyurdu, Bookmeter | pages load, but there are no Wikidata ids and search needs JavaScript |
+| Wikisource | holds texts, not facts; its Wikidata links already reach the crawler as Wikidata |
 
-Babelio and StoryGraph currently answer with a bot challenge as well; their parsers read
-standard JSON-LD and the page layout known from earlier crawls, and start yielding facts
-once the pages can be fetched.
+StoryGraph author pages answer with 403 even to the browser; book pages work. Hardcover has no
+Wikidata ids: the URL is guessed from the title (English works) or the author's name, as on
+the site (`the-left-hand-of-darkness`), with title and author in the URL fragment, and a page
+is kept only when its title and author match the target. Authors found on its book pages are
+followed by their slug.
 
 Each entity keeps the site's own id and URL. Long texts such as blurbs, reviews and
 biographies are never copied: only short facts and the short descriptions of Wikidata.
