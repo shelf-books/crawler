@@ -31,6 +31,45 @@ sites for the [Shelf](https://shlf.bid) catalogue, and publishes them as static 
 | Goodreads | book and author pages | edition title, language, dates, publisher, pages, format, ISBNs, cover, genres, work id, original title, rating and counts, awards with year and category, places, characters, authors, translators, illustrators, editors, series and position; author name, image, birth, death, birthplace, genres, influences, website, rating and counts, works and followers |
 | ISFDB | title and author pages | title, date, type and length, language, authors, editors, series and number, tags with counts, user rating and votes, variant of, translations, awards with year and category, publications (count, ISBNs, publishers, formats), web pages; legal name, birth, death, language, alternate names, tags, web pages |
 | FantLab | work and author API | Russian, original and other titles, original language, year, type, rating, votes and reviews, editions count, cover, authors, genres, setting, period, audience and tags with votes, awards with year and category, translations and translators, ISBNs and publishers of editions, cycles; names, birth, death, country, gender, image, pseudonyms, sites, works and editions count |
+| Goodreads series | series pages | title, number of works, parts with position and Goodreads id, authors |
+| ISFDB series | series pages | title, parent series, tags, parts with position, id and year |
+| SFADB | author pages | every award win and nomination with work and year |
+| SFE | author entries | name, tags, birth and death years, nationality, birthplace |
+| Award lists | SFADB all-nominee lists (Hugo, Nebula, Locus, World Fantasy, Clarke, Stoker, Philip K. Dick, BSFA, Mythopoeic, Shirley Jackson, Sturgeon, Prometheus, Sidewise, British Fantasy, Ditmar, Aurealis), National Book Award, NBCC, Carnegie, CWA Daggers, Deutscher Buchpreis, Nobel Prize in Literature, BBC Big Read | award, result, year and category of the target book (or Nobel laureate) |
+| BookBrainz | work, author and series API | titles, sort names, languages, work type; gender, birth, death, places |
+| Internet Archive | metadata API of `texts` items | title, creator, date, publisher, language, ISBNs, subjects, OCLC, LCCN |
+| Project Runeberg | Nordic author pages | name, birth and death years, occupations, country |
+| Babelio | book and author pages (JSON-LD) | French titles, authors, date, pages, genres, rating; birth, death, places |
+| SensCritique | book and person pages (JSON-LD) | French titles, rating and votes; names, birth, death |
+| NooSFere | book, author and series pages | French and original titles, year, series, authors, tags; birth, death, places, country |
+| StoryGraph | book and author pages | pages, first year, genres, moods |
+| LiveLib | author pages | Russian name, birth, death, places, genres, languages, country |
+| Databáze knih | work and author pages | Czech title, authors, ISBN, rating and votes, series and number, genres, tags; birth, death, places |
+| literatura.lv | person pages | Latvian name, birth, death, places, roles |
+| Douban | works pages | Chinese title, number of editions, edition titles, translators, publishers |
+
+Site ids come from Wikidata: its page of a work or author adds links such as
+`babelio-book:<id>` for the external ids above, `wikidata:<item>` for the series a work
+belongs to (whose page then gives the series ids), and `award:<label>` or
+`nomination:<label>` for awards. Award lists are fetched only for works (or, for the
+Nobel Prize, authors) whose Wikidata item names that award, plus the BBC Big Read for
+English works with a Wikidata item. The list page is cached once; the target's title and
+author ride along in the URL fragment so that only its own entry is kept.
+
+Not crawled:
+
+| Site | Reason |
+| --- | --- |
+| Open Library, Wikipedia, Inventaire, national libraries, VIAF, ISNI, Gutenberg, Google Books, Amazon | the catalogue imports their dumps |
+| Aladin | robots.txt disallows everything for other crawlers |
+| LibraryThing, Fantastic Fiction, Bédéthèque (BD Gest'), Fancyclopedia, Reactor (Tor.com), Moly.hu, Hardcover | every page answers with a bot challenge or a block page, even to the browser fallback |
+| Kitapyurdu, Bokus, Adlibris, Booker Prizes | block plain requests (403 or 429) and have no Wikidata ids for works |
+| Lubimyczytać | few Wikidata ids and its search results are rendered by JavaScript |
+| Bookmeter | no Wikidata ids and no search without JavaScript |
+
+Babelio and StoryGraph currently answer with a bot challenge as well; their parsers read
+standard JSON-LD and the page layout known from earlier crawls, and start yielding facts
+once the pages can be fetched.
 
 Each entity keeps the site's own id and URL. Long texts such as blurbs, reviews and
 biographies are never copied: only short facts and the short descriptions of Wikidata.
@@ -182,6 +221,8 @@ cargo build --release
 ./target/release/crawler run     # crawl the queue
 ./target/release/crawler dump    # write a dump now
 ./target/release/crawler lookup book:123   # read the newest dump
+./target/release/crawler page goodreads-series https://www.goodreads.com/series/45175
+                                 # fetch one page and print what a site reads from it
 ```
 
 Releases attach a static `x86_64-unknown-linux-musl` binary that runs on Alpine Linux.
