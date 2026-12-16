@@ -61,10 +61,8 @@ pub fn list(value: &Value) -> Vec<Value> {
 
 pub fn string(value: &Value) -> String {
     match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
         Value::Object(_) => string(&value["name"]),
-        _ => String::new(),
+        _ => value_text(value),
     }
 }
 

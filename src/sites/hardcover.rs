@@ -57,7 +57,7 @@ impl Site for Hardcover {
         let book = &props["book"];
         let authors = book["contributions"].as_array().into_iter().flatten();
         let mut names = authors.map(|contribution| string(&contribution["author"]));
-        let wrote = author.is_empty() || names.any(|shown| same_family(&shown, author));
+        let wrote = author.is_empty() || names.any(|shown| wrote(&shown, author));
         if !same(&string(&book["title"]), name) || !wrote {
             return Page::default();
         }
@@ -83,18 +83,8 @@ fn slug(title: &str) -> String {
         .join("-")
 }
 
-fn normal(text: &str) -> String {
-    let kept = text.chars().filter(|character| character.is_alphanumeric());
-    kept.flat_map(char::to_lowercase).collect()
-}
-
 fn same(shown: &str, name: &str) -> bool {
     name.is_empty() || normal(shown) == normal(name)
-}
-
-fn same_family(shown: &str, author: &str) -> bool {
-    let family = author.split_whitespace().last().unwrap_or_default();
-    normal(shown).contains(&normal(family))
 }
 
 fn book_entity(id: &str, url: &str, book: &Value) -> Entity {

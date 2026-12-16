@@ -238,18 +238,8 @@ fn current_year() -> i64 {
     1970 + crate::fetch::now() / 31_556_952
 }
 
-fn normal(text: &str) -> String {
-    let kept = text.chars().filter(|character| character.is_alphanumeric());
-    kept.flat_map(char::to_lowercase).collect()
-}
-
 fn same(shown: &str, name: &str) -> bool {
     !name.is_empty() && normal(shown) == normal(name)
-}
-
-fn wrote(shown: &str, author: &str) -> bool {
-    let family = author.split_whitespace().last().unwrap_or_default();
-    normal(shown).contains(&normal(family))
 }
 
 fn entity(list: &List, address: &str, entry: Entry) -> Entity {

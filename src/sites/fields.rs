@@ -146,6 +146,31 @@ pub fn award(won: bool, year: &str, category: &str) -> String {
     format!("{result} {year} {category}")
 }
 
+pub fn value_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Number(number) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn items<'a>(
+    value: &'a serde_json::Value,
+    key: &str,
+) -> impl Iterator<Item = &'a serde_json::Value> {
+    value[key].as_array().into_iter().flatten()
+}
+
+pub fn normal(text: &str) -> String {
+    let kept = text.chars().filter(|character| character.is_alphanumeric());
+    kept.flat_map(char::to_lowercase).collect()
+}
+
+pub fn wrote(shown: &str, author: &str) -> bool {
+    let family = author.split_whitespace().last().unwrap_or_default();
+    normal(shown).contains(&normal(family))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

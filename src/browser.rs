@@ -200,6 +200,9 @@ impl Browser {
         loop {
             let html = evaluate("document.documentElement.outerHTML").await?;
             let html = html["result"]["value"].as_str()?.to_string();
+            if html.contains("main-frame-error") {
+                return None;
+            }
             if !challenge(&html) {
                 return Some(html);
             }

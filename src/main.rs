@@ -196,7 +196,7 @@ impl Service {
 #[tokio::main(worker_threads = 2)]
 async fn main() {
     unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
-    let command = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
+    let command = std::env::args().nth(1).unwrap_or_default();
     if command == "lookup" {
         let query = std::env::args().nth(2).unwrap_or_default();
         let output = PathBuf::from(setting("OUTPUT", "dumps"));

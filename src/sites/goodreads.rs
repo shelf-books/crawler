@@ -46,18 +46,6 @@ impl Site for Goodreads {
     }
 }
 
-fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
-    value[key].as_array().into_iter().flatten()
-}
-
-fn string(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
-        _ => String::new(),
-    }
-}
-
 fn time(value: &Value) -> String {
     value.as_i64().map(millis_date).unwrap_or_default()
 }
@@ -82,25 +70,25 @@ fn book(root: ElementRef) -> Vec<Entity> {
 }
 
 fn edition(entry: &Value, work: &Value, state: &Value) -> Vec<Entity> {
-    let id = string(&entry["legacyId"]);
-    let mut book = Entity::new(Kind::Book, &id, &string(&entry["webUrl"]));
+    let id = value_text(&entry["legacyId"]);
+    let mut book = Entity::new(Kind::Book, &id, &value_text(&entry["webUrl"]));
     let details = &entry["details"];
-    let language = language_code(&string(&details["language"]["name"]));
-    book.add(TITLE, &string(&entry["titleComplete"]), language);
+    let language = language_code(&value_text(&details["language"]["name"]));
+    book.add(TITLE, &value_text(&entry["titleComplete"]), language);
     book.add(LANGUAGE, language, "");
     book.add(PUBLISHED, &time(&details["publicationTime"]), "");
-    book.add(PUBLISHER, &string(&details["publisher"]), "");
-    book.add(PAGES, &string(&details["numPages"]), "");
-    book.add(FORMAT, &string(&details["format"]), "");
-    book.add(ISBN13, &string(&details["isbn13"]), "");
-    book.add(ISBN10, &string(&details["isbn"]), "");
-    book.add(COVER, &string(&entry["imageUrl"]), "");
+    book.add(PUBLISHER, &value_text(&details["publisher"]), "");
+    book.add(PAGES, &value_text(&details["numPages"]), "");
+    book.add(FORMAT, &value_text(&details["format"]), "");
+    book.add(ISBN13, &value_text(&details["isbn13"]), "");
+    book.add(ISBN10, &value_text(&details["isbn"]), "");
+    book.add(COVER, &value_text(&entry["imageUrl"]), "");
     for genre in items(entry, "bookGenres") {
         let genre = &genre["genre"];
         book.add(
             GENRE,
-            &string(&genre["name"]),
-            &last_segment(&string(&genre["webUrl"])),
+            &value_text(&genre["name"]),
+            &last_segment(&value_text(&genre["webUrl"])),
         );
     }
     add_work(&mut book, work);
@@ -113,26 +101,26 @@ fn edition(entry: &Value, work: &Value, state: &Value) -> Vec<Entity> {
 fn add_work(book: &mut Entity, work: &Value) {
     let details = &work["details"];
     let stats = &work["stats"];
-    book.add(WORK, &string(&work["legacyId"]), "");
-    book.add(ORIGINAL_TITLE, &string(&details["originalTitle"]), "");
+    book.add(WORK, &value_text(&work["legacyId"]), "");
+    book.add(ORIGINAL_TITLE, &value_text(&details["originalTitle"]), "");
     book.add(FIRST_PUBLISHED, &time(&details["publicationTime"]), "");
-    book.add(RATING, &string(&stats["averageRating"]), "5");
-    book.add(RATINGS_COUNT, &string(&stats["ratingsCount"]), "");
-    book.add(REVIEWS_COUNT, &string(&stats["textReviewsCount"]), "");
+    book.add(RATING, &value_text(&stats["averageRating"]), "5");
+    book.add(RATINGS_COUNT, &value_text(&stats["ratingsCount"]), "");
+    book.add(REVIEWS_COUNT, &value_text(&stats["textReviewsCount"]), "");
     for found in items(details, "awardsWon") {
         let year = time(&found["awardedAt"]);
         let year = year.get(..4).unwrap_or_default();
         let won = found["designation"] == "WINNER";
-        let detail = award(won, year, &string(&found["category"]));
-        book.add(AWARD, &string(&found["name"]), &detail);
+        let detail = award(won, year, &value_text(&found["category"]));
+        book.add(AWARD, &value_text(&found["name"]), &detail);
     }
     for place in items(details, "places") {
-        let id = last_segment(&string(&place["webUrl"]));
-        book.add(SETTING, &string(&place["name"]), &id);
+        let id = last_segment(&value_text(&place["webUrl"]));
+        book.add(SETTING, &value_text(&place["name"]), &id);
     }
     for character in items(details, "characters") {
-        let id = last_segment(&string(&character["webUrl"]));
-        book.add(CHARACTER, &string(&character["name"]), &id);
+        let id = last_segment(&value_text(&character["webUrl"]));
+        book.add(CHARACTER, &value_text(&character["name"]), &id);
     }
 }
 
@@ -146,22 +134,22 @@ fn contributors(book: &mut Entity, entry: &Value, state: &Value) -> Vec<Entity> 
             continue;
         };
         let contributor = &state[edge["node"]["__ref"].as_str().unwrap_or_default()];
-        let url = string(&contributor["webUrl"]);
+        let url = value_text(&contributor["webUrl"]);
         let id = last_segment(&url);
-        book.add(field, &string(&contributor["name"]), &id);
+        book.add(field, &value_text(&contributor["name"]), &id);
         if *field != AUTHOR || id.is_empty() {
             continue;
         }
         let mut author = Entity::new(Kind::Author, &id, &url);
-        author.add(NAME, &string(&contributor["name"]), "");
-        author.add(IMAGE, &string(&contributor["profileImageUrl"]), "");
+        author.add(NAME, &value_text(&contributor["name"]), "");
+        author.add(IMAGE, &value_text(&contributor["profileImageUrl"]), "");
         author.add(
             WORKS_COUNT,
-            &string(&contributor["works"]["totalCount"]),
+            &value_text(&contributor["works"]["totalCount"]),
             "",
         );
         let followers = &contributor["followers"]["totalCount"];
-        author.add(FOLLOWERS_COUNT, &string(followers), "");
+        author.add(FOLLOWERS_COUNT, &value_text(followers), "");
         entities.push(author);
     }
     entities
@@ -171,12 +159,12 @@ fn series(book: &mut Entity, entry: &Value, state: &Value) -> Vec<Entity> {
     let mut entities = Vec::new();
     for entry in items(entry, "bookSeries") {
         let found = &state[entry["series"]["__ref"].as_str().unwrap_or_default()];
-        let url = string(&found["webUrl"]);
+        let url = value_text(&found["webUrl"]);
         let id = last_segment(&url);
-        book.add(SERIES, &string(&found["title"]), &id);
-        book.add(SERIES_POSITION, &string(&entry["userPosition"]), &id);
+        book.add(SERIES, &value_text(&found["title"]), &id);
+        book.add(SERIES_POSITION, &value_text(&entry["userPosition"]), &id);
         let mut series = Entity::new(Kind::Series, &id, &url);
-        series.add(TITLE, &string(&found["title"]), "");
+        series.add(TITLE, &value_text(&found["title"]), "");
         entities.push(series);
     }
     entities

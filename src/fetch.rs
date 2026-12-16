@@ -612,7 +612,8 @@ impl Clearances {
         connection
             .execute_batch(
                 "PRAGMA busy_timeout = 10000;
-                CREATE TABLE IF NOT EXISTS clearances (host TEXT PRIMARY KEY, clearance TEXT);
+                CREATE TABLE IF NOT EXISTS clearances (
+                    host TEXT PRIMARY KEY, clearance TEXT);
                 CREATE TABLE IF NOT EXISTS protected (host TEXT PRIMARY KEY);",
             )
             .expect("clearance tables");
@@ -756,7 +757,8 @@ mod tests {
     #[test]
     fn lets_the_longest_rule_win() {
         let robots = parse_robots(
-            "User-agent: *\nAllow: /work/*/t/\nDisallow: /work/\nDisallow: /work/77/t/Glass\n",
+            "User-agent: *\nAllow: /work/*/t/\nDisallow: /work/\n\
+             Disallow: /work/77/t/Glass\n",
         );
         assert!(allowed(
             &robots,
