@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Kind, Page, Site, Target, first_text, last_segment, linked, select, text};
 use scraper::Html;
 
@@ -38,16 +39,16 @@ impl Site for Databazeknih {
             let number = first_text(root, ".book_detail_serie_info span.odright_pet");
             let number = number.unwrap_or_default();
             entity.add(
-                "series",
+                SERIES,
                 &series,
                 number.split('.').next().unwrap_or_default(),
             );
         }
         for genre in select(root, "a[href^='/zanry/']") {
-            entity.add("genre", &text(genre), "");
+            entity.add(GENRE, &text(genre), "");
         }
         for tag in select(root, "a[href^='/stitky/']") {
-            entity.add("tag", &text(tag), "");
+            entity.add(TAG, &text(tag), "");
         }
         Page {
             entities: vec![entity],

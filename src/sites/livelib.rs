@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, first_text, last_segment, select, text};
 use scraper::Html;
 
@@ -19,27 +20,27 @@ impl Site for Livelib {
         let root = document.root_element();
         let mut author = Entity::new(Kind::Author, &last_segment(url), url);
         let title = first_text(root, "h1.author-bio__title").unwrap_or_default();
-        author.add("name", title.split(" — ").next().unwrap_or_default(), "ru");
+        author.add(NAME, title.split(" — ").next().unwrap_or_default(), "ru");
         for item in select(root, "li.author-bio__item") {
             let label = first_text(item, ".author-bio__prop").unwrap_or_default();
             let values = select(item, ".author-bio__value").into_iter().map(text);
             let values: Vec<String> = values.collect();
             let field = match label.trim_end_matches(':') {
-                "Родился" | "Родилась" => "born",
-                "Умер" | "Умерла" => "died",
-                "Жанры" => "genre",
-                "Страна" => "country",
-                "Язык" | "Языки" => "language",
-                "Псевдонимы" => "pseudonym",
+                "Родился" | "Родилась" => BORN,
+                "Умер" | "Умерла" => DIED,
+                "Жанры" => GENRE,
+                "Страна" => COUNTRY,
+                "Язык" | "Языки" => LANGUAGE,
+                "Псевдонимы" => PSEUDONYM,
                 _ => continue,
             };
             for value in values {
                 let (date, place) = value.split_once(" г. ,").unwrap_or((&value, ""));
                 author.add(field, date.trim_end_matches(" г."), "ru");
-                let place_field = if field == "born" {
-                    "birthplace"
+                let place_field = if field == BORN {
+                    BIRTHPLACE
                 } else {
-                    "deathplace"
+                    DEATHPLACE
                 };
                 if !place.is_empty() {
                     author.add(place_field, place, "ru");

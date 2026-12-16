@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, first_text, select, text};
 use scraper::Html;
 
@@ -23,12 +24,12 @@ impl Site for LiteraturaLv {
         let id = url.strip_prefix(ROOT).unwrap_or(url);
         let mut person = Entity::new(Kind::Author, id, url);
         let name = first_text(root, "h1.person-article-title").unwrap_or_default();
-        person.add("name", &name, "lv");
+        person.add(NAME, &name, "lv");
         for section in select(root, "section") {
             let heading = first_text(section, "h2").unwrap_or_default();
             let (date_field, place_field) = match heading.as_str() {
-                "Dzimšanas laiks/vieta" => ("born", "birthplace"),
-                "Miršanas laiks/vieta" => ("died", "deathplace"),
+                "Dzimšanas laiks/vieta" => (BORN, BIRTHPLACE),
+                "Miršanas laiks/vieta" => (DIED, DEATHPLACE),
                 _ => continue,
             };
             let Some(paragraph) = select(section, "p").into_iter().next() else {
@@ -48,7 +49,7 @@ impl Site for LiteraturaLv {
             let name = role
                 .rsplit_once(" (")
                 .map_or(role.as_str(), |(name, _)| name);
-            person.add("role", name, "lv");
+            person.add(OCCUPATION, name, "lv");
         }
         Page {
             entities: vec![person],
@@ -76,6 +77,6 @@ mod tests {
         assert!(person.has("born", "12.05.1950", ""));
         assert!(person.has("birthplace", "Tidewick", "lv"));
         assert!(person.has("deathplace", "Lornport", "lv"));
-        assert!(person.has("role", "Tulkotājs", "lv"));
+        assert!(person.has("occupation", "Tulkotājs", "lv"));
     }
 }

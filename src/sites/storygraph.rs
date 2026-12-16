@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Kind, Page, Site, Target, linked, select, text};
 use scraper::Html;
 
@@ -31,18 +32,14 @@ impl Site for Storygraph {
         let line = details.into_iter().find(|line| line.contains("pages"));
         let line = line.unwrap_or_default();
         if let Some((pages, _)) = line.split_once(" pages") {
-            entity.add("pages", pages.rsplit(' ').next().unwrap_or(pages), "");
+            entity.add(PAGES, pages.rsplit(' ').next().unwrap_or(pages), "");
         }
         if let Some((_, rest)) = line.split_once("first pub ") {
-            entity.add("published", &super::year_in(rest), "");
+            entity.add(FIRST_PUBLISHED, &super::year_in(rest), "");
         }
         for tag in select(root, ".book-page-tag-section span") {
             let class = tag.value().attr("class").unwrap_or_default();
-            let field = if class.contains("pink") {
-                "mood"
-            } else {
-                "genre"
-            };
+            let field = if class.contains("pink") { TAG } else { GENRE };
             entity.add(field, &text(tag), "");
         }
         Page {
@@ -66,8 +63,8 @@ mod tests {
         let book = &page.entities[0];
         assert_eq!(book.id, "ab-12");
         assert!(book.has("pages", "234", ""));
-        assert!(book.has("published", "1987", ""));
+        assert!(book.has("first_published", "1987", ""));
         assert!(book.has("genre", "fantasy", ""));
-        assert!(book.has("mood", "reflective", ""));
+        assert!(book.has("tag", "reflective", ""));
     }
 }

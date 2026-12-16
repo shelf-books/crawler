@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, first_text, query_id, select, text};
 use scraper::Html;
 
@@ -53,14 +54,14 @@ impl Site for Noosfere {
         let heading = first_text(root, "span.TitreNiourf").unwrap_or_default();
         match kind {
             Kind::Author => author(&mut entity, root, &heading),
-            _ => entity.add("title", &heading, "fr"),
+            _ => entity.add(TITLE, &heading, "fr"),
         }
         if kind == Kind::Book {
             book(&mut entity, root);
         }
         if kind != Kind::Author {
             for author in select(root, "span.AuteurNiourf a[href*='auteur.asp']") {
-                entity.add("author", &text(author), "");
+                entity.add(AUTHOR, &text(author), "");
             }
         }
         Page {
@@ -71,43 +72,43 @@ impl Site for Noosfere {
 }
 
 fn author(entity: &mut Entity, root: scraper::ElementRef, heading: &str) {
-    entity.add("name", heading, "");
+    entity.add(NAME, heading, "");
     let details = first_text(root, "div.ficheNiourf").unwrap_or_default();
-    for (field, marker) in [("born", "Naissance :"), ("died", "Décès :")] {
+    for (field, marker) in [(BORN, "Naissance :"), (DIED, "Décès :")] {
         let Some((_, rest)) = details.split_once(marker) else {
             continue;
         };
         let sentence = rest.split(['.', '\n']).next().unwrap_or_default();
         let (place, day) = sentence.rsplit_once(", ").unwrap_or(("", sentence));
         entity.add(field, &french_date(day), "");
-        let place_field = if field == "born" {
-            "birthplace"
+        let place_field = if field == BORN {
+            BIRTHPLACE
         } else {
-            "deathplace"
+            DEATHPLACE
         };
         entity.add(place_field, place, "");
     }
     for country in select(root, "a[href*='auteurpays.asp']") {
-        entity.add("country", &text(country), "");
+        entity.add(COUNTRY, &text(country), "");
     }
 }
 
 fn book(entity: &mut Entity, root: scraper::ElementRef) {
     let original = first_text(root, "span.ficheNiourf i").unwrap_or_default();
     if let Some((title, year)) = original.rsplit_once(", ") {
-        entity.add("original_title", title, "");
-        entity.add("published", year, "");
+        entity.add(ORIGINAL_TITLE, title, "");
+        entity.add(FIRST_PUBLISHED, year, "");
     }
     for series in select(root, "a[href^='serie.asp']") {
         let href = series.value().attr("href").unwrap_or_default();
         entity.add(
-            "series",
+            SERIES,
             &text(series),
             href.rsplit('=').next().unwrap_or_default(),
         );
     }
     for tag in select(root, "a.undertag") {
-        entity.add("tag", &text(tag), "");
+        entity.add(TAG, &text(tag), "");
     }
 }
 
@@ -154,7 +155,7 @@ mod tests {
         let book = &page.entities[0];
         assert!(book.has("title", "Le Verger de verre", "fr"));
         assert!(book.has("original_title", "The Glass Orchard", ""));
-        assert!(book.has("published", "1987", ""));
+        assert!(book.has("first_published", "1987", ""));
         assert!(book.has("series", "Les Vergers", "9"));
         assert!(book.has("author", "Mira HOLLOWAY", ""));
     }

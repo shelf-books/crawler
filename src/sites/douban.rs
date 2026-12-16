@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, first_text, last_segment, select, text};
 use scraper::{ElementRef, Html};
 
@@ -27,13 +28,13 @@ impl Site for Douban {
         let mut work = Entity::new(Kind::Book, &last_segment(url), url);
         let heading = first_text(root, "h1").unwrap_or_default();
         let (title, _) = heading.rsplit_once(" 全部版本").unwrap_or((&heading, ""));
-        work.add("title", title, "zh");
-        work.add("editions", &editions.len().to_string(), "");
+        work.add(TITLE, title, "zh");
+        work.add(EDITIONS_COUNT, &editions.len().to_string(), "");
         for edition in editions {
             let title = first_text(edition, "a.pl2").unwrap_or_default();
-            work.add("edition_title", &title, "zh");
-            work.add("translator", &labelled(edition, "译者:"), "zh");
-            work.add("publisher", &labelled(edition, "出版社:"), "zh");
+            work.add(TRANSLATION, &title, "zh");
+            work.add(TRANSLATOR, &labelled(edition, "译者:"), "zh");
+            work.add(PUBLISHER, &labelled(edition, "出版社:"), "zh");
         }
         Page {
             entities: vec![work],
@@ -67,9 +68,9 @@ mod tests {
         let work = &page.entities[0];
         assert_eq!(work.id, "77");
         assert!(work.has("title", "玻璃果园", "zh"));
-        assert!(work.has("editions", "2", ""));
+        assert!(work.has("editions_count", "2", ""));
         assert!(work.has("translator", "林夏", "zh"));
         assert!(work.has("publisher", "河畔出版社", "zh"));
-        assert!(work.has("edition_title", "玻璃果园（新版）", "zh"));
+        assert!(work.has("translation", "玻璃果园（新版）", "zh"));
     }
 }

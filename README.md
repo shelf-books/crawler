@@ -32,12 +32,12 @@ sites for the [Shelf](https://shlf.bid) catalogue, and publishes them as static 
 | ISFDB | title and author pages | title, date, type and length, language, authors, editors, series and number, tags with counts, user rating and votes, variant of, translations, awards with year and category, publications (count, ISBNs, publishers, formats), web pages; legal name, birth, death, language, alternate names, tags, web pages |
 | FantLab | work and author API | Russian, original and other titles, original language, year, type, rating, votes and reviews, editions count, cover, authors, genres, setting, period, audience and tags with votes, awards with year and category, translations and translators, ISBNs and publishers of editions, cycles; names, birth, death, country, gender, image, pseudonyms, sites, works and editions count |
 | Goodreads series | series pages | title, number of works, parts with position and Goodreads id, authors |
-| ISFDB series | series pages | title, parent series, tags, parts with position, id and year |
+| ISFDB series | series pages | title, parent series, tags, parts with id, position and year |
 | SFADB | author pages | every award win and nomination with work and year |
 | SFE | author entries | name, tags, birth and death years, nationality, birthplace |
 | Award lists | SFADB all-nominee lists (Hugo, Nebula, Locus, World Fantasy, Clarke, Stoker, Philip K. Dick, BSFA, Mythopoeic, Shirley Jackson, Sturgeon, Prometheus, Sidewise, British Fantasy, Ditmar, Aurealis), National Book Award, NBCC, Carnegie, CWA Daggers, Deutscher Buchpreis, Nobel Prize in Literature, BBC Big Read | award, result, year and category of the target book (or Nobel laureate) |
 | BookBrainz | work, author and series API | titles, sort names, languages, work type; gender, birth, death, places |
-| Internet Archive | metadata API of `texts` items | title, creator, date, publisher, language, ISBNs, subjects, OCLC, LCCN |
+| Internet Archive | metadata API of `texts` items | title, creator, date, publisher, language, ISBNs, subjects |
 | Project Runeberg | Nordic author pages | name, birth and death years, occupations, country |
 | Babelio | book and author pages (JSON-LD) | French titles, authors, date, pages, genres, rating; birth, death, places |
 | SensCritique | book and person pages (JSON-LD) | French titles, rating and votes; names, birth, death |

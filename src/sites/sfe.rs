@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, first_text, last_segment, select, text};
 use scraper::Html;
 
@@ -19,14 +20,14 @@ impl Site for Sfe {
         let root = document.root_element();
         let mut entry = Entity::new(Kind::Author, &last_segment(url), url);
         entry.add(
-            "name",
+            NAME,
             &first_text(root, "h1.entryTitle").unwrap_or_default(),
             "",
         );
         let tags = first_text(root, "p.tagLine").unwrap_or_default();
         if let Some((_, tagged)) = tags.split_once("Tagged:") {
             for tag in tagged.trim_end_matches('.').split(',') {
-                entry.add("tag", tag.trim(), "");
+                entry.add(TAG, tag.trim(), "");
             }
         }
         let paragraphs = select(root, "article p").into_iter().map(text);
@@ -35,14 +36,14 @@ impl Site for Sfe {
             lead.as_deref().and_then(|line| line[1..].split_once(')'))
         {
             let (born, died) = life.split_once('-').unwrap_or((life, ""));
-            entry.add("born", born, "");
-            entry.add("died", died, "");
+            entry.add(BORN, born, "");
+            entry.add(DIED, died, "");
             let words: Vec<&str> = rest.split_whitespace().collect();
             let roles = ["author", "writer", "editor", "poet", "illustrator"];
             if let Some(position) = words.iter().position(|word| roles.contains(word)) {
-                entry.add("nationality", &words[..position].join(" "), "");
+                entry.add(NATIONALITY, &words[..position].join(" "), "");
             }
-            entry.add("birthplace", &after(rest, "born in "), "");
+            entry.add(BIRTHPLACE, &after(rest, "born in "), "");
         }
         Page {
             entities: vec![entry],

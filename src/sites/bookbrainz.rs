@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target};
 use serde_json::Value;
 
@@ -41,34 +42,24 @@ impl Site for Bookbrainz {
         let address = format!("https://bookbrainz.org/{path}/{id}");
         let mut entity = Entity::new(kind, id, &address);
         let alias = &json["defaultAlias"];
-        let field = if kind == Kind::Author {
-            "name"
-        } else {
-            "title"
-        };
+        let field = if kind == Kind::Author { NAME } else { TITLE };
         let language = alias["language"].as_str().unwrap_or_default();
         entity.add(field, alias["name"].as_str().unwrap_or_default(), language);
-        entity.add(
-            "sort_name",
-            alias["sortName"].as_str().unwrap_or_default(),
-            "",
-        );
         let languages = json["languages"].as_array().into_iter().flatten();
         for language in languages.filter_map(Value::as_str) {
-            entity.add("language", language, "");
+            entity.add(LANGUAGE, language, "");
         }
         for (field, key) in [
-            ("form", "workType"),
-            ("type", "authorType"),
-            ("gender", "gender"),
-            ("birthplace", "beginArea"),
-            ("deathplace", "endArea"),
+            (FORM, "workType"),
+            (GENDER, "gender"),
+            (BIRTHPLACE, "beginArea"),
+            (DEATHPLACE, "endArea"),
         ] {
             entity.add(field, json[key].as_str().unwrap_or_default(), "");
         }
-        for (field, key) in [("born", "beginDate"), ("died", "endDate")] {
-            let date = json[key].as_str().unwrap_or_default();
-            entity.add(field, date.trim_start_matches(['+', '0']), "");
+        for (field, key) in [(BORN, "beginDate"), (DIED, "endDate")] {
+            let value = json[key].as_str().unwrap_or_default();
+            entity.add(field, &date(value.trim_start_matches(['+', '0'])), "");
         }
         Page {
             entities: vec![entity],

@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, first_text, last_segment, select, text};
 use scraper::Html;
 
@@ -19,7 +20,7 @@ impl Site for Runeberg {
         let root = document.root_element();
         let id = last_segment(url).trim_end_matches(".html").to_string();
         let mut author = Entity::new(Kind::Author, &id, url);
-        author.add("name", &first_text(root, "big b").unwrap_or_default(), "");
+        author.add(NAME, &first_text(root, "big b").unwrap_or_default(), "");
         let heading = select(root, "body > b").into_iter().next();
         let Some(heading) = heading else {
             return Page::default();
@@ -30,8 +31,8 @@ impl Site for Runeberg {
                 .trim_end_matches(')')
                 .split_once('–')
                 .unwrap_or((life, ""));
-            author.add("born", born.trim(), "");
-            author.add("died", died.trim(), "");
+            author.add(BORN, born.trim(), "");
+            author.add(DIED, died.trim(), "");
         }
         let rest = heading
             .next_sibling()
@@ -39,9 +40,9 @@ impl Site for Runeberg {
             .unwrap_or_default();
         let parts: Vec<&str> = rest.trim().trim_matches([',', '.']).split(',').collect();
         if let Some((country, occupations)) = parts.split_last() {
-            author.add("country", country.trim(), "");
+            author.add(COUNTRY, country.trim(), "");
             for occupation in occupations {
-                author.add("occupation", occupation.trim(), "");
+                author.add(OCCUPATION, occupation.trim(), "");
             }
         }
         Page {

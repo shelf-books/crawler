@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, last_segment, linked};
 use serde_json::Value;
 
@@ -29,19 +30,19 @@ impl Site for Archive {
         let address = format!("https://archive.org/details/{id}");
         let mut book = Entity::new(Kind::Book, &id, &address);
         for (field, key) in [
-            ("title", "title"),
-            ("author", "creator"),
-            ("published", "date"),
-            ("publisher", "publisher"),
-            ("language", "language"),
-            ("isbn", "isbn"),
-            ("subject", "subject"),
-            ("oclc", "oclc-id"),
-            ("lccn", "lccn"),
+            (TITLE, "title"),
+            (AUTHOR, "creator"),
+            (PUBLISHED, "date"),
+            (PUBLISHER, "publisher"),
+            (LANGUAGE, "language"),
+            (SUBJECT, "subject"),
         ] {
             for value in linked::names(&metadata[key]) {
                 book.add(field, &value, "");
             }
+        }
+        for isbn in linked::names(&metadata["isbn"]) {
+            linked::add_isbn(&mut book, &isbn);
         }
         Page {
             entities: vec![book],
@@ -65,7 +66,7 @@ mod tests {
         let book = &page.entities[0];
         assert_eq!(book.url, "https://archive.org/details/glassorchard00holl");
         assert!(book.has("author", "Holloway, Mira", ""));
-        assert!(book.has("isbn", "9780000000017", ""));
+        assert!(book.has(ISBN13, "9780000000017", ""));
         assert!(book.has("subject", "Fiction", ""));
         let movie = r#"{"metadata": {"mediatype": "movies", "title": "Orchard"}}"#;
         assert!(

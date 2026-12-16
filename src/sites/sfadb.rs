@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, first_text, last_segment, select, text};
 use scraper::Html;
 
@@ -41,7 +42,7 @@ impl Site for Sfadb {
                     Some(work) => format!("{award}: {work}"),
                     None => format!("{award}: {category}"),
                 };
-                author.add("award", &value, &format!("{result} {year}"));
+                author.add(AWARD, &value, &format!("{result} {year}"));
             }
         }
         Page {

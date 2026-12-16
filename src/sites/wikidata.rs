@@ -411,6 +411,7 @@ mod tests {
             [
                 "wikidata:Q900002",
                 "wikidata:Q900003",
+                "award:Lantern Prize",
                 "goodreads-book:5150"
             ]
         );

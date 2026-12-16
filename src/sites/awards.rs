@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, clean, first_text, select, text, year_in};
 use scraper::{ElementRef, Html};
 
@@ -261,11 +262,10 @@ fn entity(list: &List, address: &str, entry: Entry) -> Entity {
         _ => &entry.title,
     };
     let mut entity = Entity::new(list.kind, id, address);
-    entity.add("title", &entry.title, "");
-    entity.add("author", &entry.author, "");
-    let detail = clean(&format!("{} {}", entry.result, entry.year));
-    entity.add("award", award, &detail);
-    entity.add("award_category", &entry.category, award);
+    entity.add(TITLE, &entry.title, "");
+    entity.add(AUTHOR, &entry.author, "");
+    let detail = format!("{} {} {}", entry.result, entry.year, entry.category);
+    entity.add(AWARD, award, &detail);
     entity
 }
 
@@ -563,8 +563,7 @@ mod tests {
         let list = format!("{SFADB}Nebula_Awards_All_Nominees");
         let found = parse(&list, "The Glass Orchard|Mira Holloway", body);
         assert_eq!(found.len(), 1);
-        assert!(found[0].has("award", "Nebula Award", "won 1988"));
-        assert!(found[0].has("award_category", "novel", "Nebula Award"));
+        assert!(found[0].has("award", "Nebula Award", "won 1988 novel"));
         assert!(parse(&list, "The Glass Orchard|Tom Reed", body).is_empty());
     }
 

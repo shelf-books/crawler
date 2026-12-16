@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, query_id, select, text, year_in};
 use scraper::Html;
 
@@ -27,9 +28,9 @@ impl Site for IsfdbSeries {
                 continue;
             };
             match label {
-                "Series" => series.add("title", value, ""),
-                "Sub-series of" => series.add("parent", value, ""),
-                "Series Tags" => series.add("tag", value, ""),
+                "Series" => series.add(TITLE, value, ""),
+                "Sub-series of" => series.add(SERIES, value, ""),
+                "Series Tags" => series.add(TAG, value, ""),
                 _ => {}
             }
         }
@@ -49,9 +50,9 @@ impl Site for IsfdbSeries {
                     false => "",
                 };
                 let id = query_id(link.value().attr("href").unwrap_or_default());
-                series.add("part", &text(link), position);
-                series.add("part_id", &id, position);
-                series.add("part_year", &year_in(&line), &id);
+                series.add(PART, &text(link), &id);
+                series.add(SERIES_POSITION, position, &id);
+                series.add(FIRST_PUBLISHED, &year_in(&line), &id);
             }
         }
         Page {
@@ -77,10 +78,10 @@ mod tests {
         let series = &page.entities[0];
         assert_eq!((series.kind, series.id.as_str()), (Kind::Series, "55"));
         assert!(series.has("title", "Orchards", ""));
-        assert!(series.has("parent", "Gardens", ""));
-        assert!(series.has("part", "The Glass Orchard", "1"));
-        assert!(series.has("part_id", "4242", "1"));
-        assert!(series.has("part_year", "1987", "4242"));
-        assert!(series.has("part", "Orchard Tales", ""));
+        assert!(series.has("series", "Gardens", ""));
+        assert!(series.has("part", "The Glass Orchard", "4242"));
+        assert!(series.has("series_position", "1", "4242"));
+        assert!(series.has("first_published", "1987", "4242"));
+        assert!(series.has("part", "Orchard Tales", "4243"));
     }
 }

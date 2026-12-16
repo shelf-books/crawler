@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, last_segment, select};
 use scraper::{ElementRef, Html};
 use serde_json::Value;
@@ -81,21 +82,17 @@ pub fn date(value: &Value) -> String {
 }
 
 pub fn add_book(entity: &mut Entity, object: &Value, language: &str) {
-    entity.add("title", &string(&object["name"]), language);
+    entity.add(TITLE, &string(&object["name"]), language);
     for author in names(&object["author"]) {
-        entity.add("author", &author, "");
+        entity.add(AUTHOR, &author, "");
     }
-    entity.add("published", &date(&object["datePublished"]), "");
-    entity.add("pages", &string(&object["numberOfPages"]), "");
-    entity.add("isbn", &string(&object["isbn"]), "");
-    entity.add("publisher", &string(&object["publisher"]), "");
-    entity.add("format", &string(&object["bookFormat"]), "");
-    entity.add("language", &string(&object["inLanguage"]), "");
-    for (field, key) in [
-        ("genre", "genre"),
-        ("award", "award"),
-        ("series", "isPartOf"),
-    ] {
+    entity.add(PUBLISHED, &date(&object["datePublished"]), "");
+    entity.add(PAGES, &number(&string(&object["numberOfPages"])), "");
+    add_isbn(entity, &string(&object["isbn"]));
+    entity.add(PUBLISHER, &string(&object["publisher"]), "");
+    entity.add(FORMAT, &string(&object["bookFormat"]), "");
+    entity.add(LANGUAGE, &string(&object["inLanguage"]), "");
+    for (field, key) in [(GENRE, "genre"), (AWARD, "award"), (SERIES, "isPartOf")] {
         for value in names(&object[key]) {
             entity.add(field, &value, "");
         }
@@ -103,26 +100,31 @@ pub fn add_book(entity: &mut Entity, object: &Value, language: &str) {
     add_rating(entity, &object["aggregateRating"]);
 }
 
+pub fn add_isbn(entity: &mut Entity, text: &str) {
+    let (field, digits) = isbn(text);
+    entity.add(field, &digits, "");
+}
+
 pub fn add_rating(entity: &mut Entity, rating: &Value) {
-    entity.add("rating", &string(&rating["ratingValue"]), "");
+    entity.add(RATING, &string(&rating["ratingValue"]), "");
     let count = match &rating["ratingCount"] {
         Value::Null => &rating["reviewCount"],
         count => count,
     };
-    entity.add("ratings_count", &string(count), "");
+    entity.add(RATINGS_COUNT, &string(count), "");
 }
 
 pub fn add_person(entity: &mut Entity, object: &Value, language: &str) {
-    entity.add("name", &string(&object["name"]), language);
+    entity.add(NAME, &string(&object["name"]), language);
     for name in names(&object["alternateName"]) {
-        entity.add("alternate_name", &name, "");
+        entity.add(ALT_NAME, &name, "");
     }
-    entity.add("born", &date(&object["birthDate"]), "");
-    entity.add("died", &date(&object["deathDate"]), "");
-    entity.add("birthplace", &string(&object["birthPlace"]), "");
-    entity.add("deathplace", &string(&object["deathPlace"]), "");
+    entity.add(BORN, &date(&object["birthDate"]), "");
+    entity.add(DIED, &date(&object["deathDate"]), "");
+    entity.add(BIRTHPLACE, &string(&object["birthPlace"]), "");
+    entity.add(DEATHPLACE, &string(&object["deathPlace"]), "");
     for country in names(&object["nationality"]) {
-        entity.add("citizenship", &country, "");
+        entity.add(NATIONALITY, &country, "");
     }
 }
 
@@ -139,10 +141,10 @@ pub fn add_open_graph(entity: &mut Entity, root: ElementRef) {
         .into_iter()
         .chain(meta(root, "book:isbn"))
     {
-        entity.add("isbn", &isbn, "");
+        add_isbn(entity, &isbn);
     }
     for date in meta(root, "book:release_date") {
-        entity.add("published", &date, "");
+        entity.add(PUBLISHED, &date, "");
     }
 }
 
@@ -169,7 +171,7 @@ mod tests {
         assert!(book.has("author", "Mira Holloway", ""));
         assert!(book.has("pages", "412", ""));
         assert!(book.has("ratings_count", "9", ""));
-        assert!(book.has("isbn", "9780000000017", ""));
+        assert!(book.has(ISBN13, "9780000000017", ""));
         let mut person = Entity::new(Kind::Author, "2", "https://example.org/2");
         add_person(&mut person, of_type(&found, &["Person"]).unwrap(), "");
         assert!(person.has("born", "1950-05-12", ""));

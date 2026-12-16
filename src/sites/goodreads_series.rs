@@ -1,3 +1,4 @@
+use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, first_text, last_segment, select, text};
 use scraper::Html;
 
@@ -18,15 +19,12 @@ impl Site for GoodreadsSeries {
         let document = Html::parse_document(body);
         let root = document.root_element();
         let mut series = Entity::new(Kind::Series, &last_segment(url), url);
-        series.add("title", &first_text(root, "h1").unwrap_or_default(), "");
+        series.add(TITLE, &first_text(root, "h1").unwrap_or_default(), "");
         let counts = first_text(root, ".responsiveSeriesHeader__subtitle");
         for count in counts.unwrap_or_default().split('•') {
             let count = count.trim();
-            if let Some(primary) = count.strip_suffix(" primary works") {
-                series.add("primary_works", primary, "");
-            }
             if let Some(total) = count.strip_suffix(" total works") {
-                series.add("works", total, "");
+                series.add(WORKS_COUNT, total, "");
             }
         }
         for item in select(root, ".listWithDividers__item") {
@@ -36,10 +34,11 @@ impl Site for GoodreadsSeries {
                 continue;
             };
             let href = link.value().attr("href").unwrap_or_default();
-            series.add("part", &text(link), position);
-            series.add("part_id", &last_segment(href), position);
+            let id = last_segment(href);
+            series.add(PART, &text(link), &id);
+            series.add(SERIES_POSITION, position, &id);
             let author = first_text(item, "[itemprop='author'] [itemprop='name']");
-            series.add("author", &author.unwrap_or_default(), "");
+            series.add(AUTHOR, &author.unwrap_or_default(), "");
         }
         Page {
             entities: vec![series],
@@ -68,10 +67,9 @@ mod tests {
         let series = &page.entities[0];
         assert_eq!((series.kind, series.id.as_str()), (Kind::Series, "55"));
         assert!(series.has("title", "The Orchards Series", ""));
-        assert!(series.has("primary_works", "2", ""));
-        assert!(series.has("works", "3", ""));
-        assert!(series.has("part", "The Glass Orchard", "1"));
-        assert!(series.has("part_id", "77", "1"));
+        assert!(series.has("works_count", "3", ""));
+        assert!(series.has("part", "The Glass Orchard", "77"));
+        assert!(series.has("series_position", "1", "77"));
         assert!(series.has("author", "Mira Holloway", ""));
     }
 }

@@ -203,8 +203,9 @@ async fn main() {
             let argument = |index| std::env::args().nth(index).unwrap_or_default();
             service.page(&argument(2), &argument(3)).await
         }
-        _ => eprintln!(
-            "usage: crawler [serve | seed | run | dump | lookup <query> | page <site> <url>]"
-        ),
+        _ => eprintln!(concat!(
+            "usage: crawler [serve | seed | run | dump | lookup <query> | ",
+            "page <site> <url>]"
+        )),
     }
 }
