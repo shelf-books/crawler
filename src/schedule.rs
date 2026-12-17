@@ -200,6 +200,7 @@ pub struct Hosts(Mutex<HashMap<String, Arc<Host>>>);
 pub struct Turn {
     host: Arc<Host>,
     pub delay: Duration,
+    started: Instant,
     _turn: OwnedMutexGuard<()>,
 }
 
@@ -228,6 +229,7 @@ impl Hosts {
         Some(Turn {
             host,
             delay,
+            started: Instant::now(),
             _turn: turn,
         })
     }
@@ -271,6 +273,7 @@ impl Turn {
         let mut state = self.host.state.lock().unwrap();
         state.served += 1;
         let mut wait = Duration::ZERO;
+        let succeeded = matches!(outcome, Outcome::Done);
         match outcome {
             Outcome::Done => state.failures = state.failures.saturating_sub(1),
             Outcome::Slowed(retry_after) => {
@@ -287,7 +290,8 @@ impl Turn {
         let backoff = self.delay * 2u32.pow(state.failures.min(10));
         let spacing = backoff.min(MAX_BACKOFF).max(wait);
         state.spacing = spacing;
-        state.next = Some(now + spacing);
+        let base = if succeeded { self.started } else { now };
+        state.next = Some(base + spacing);
     }
 }
 
@@ -362,6 +366,18 @@ mod tests {
         assert!(!hosts.busy("new.example.org"));
         drop(first);
         assert!(waiter.await.unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn spaces_requests_from_their_start() {
+        let hosts = Hosts::default();
+        let delay = Duration::from_secs(1);
+        let start = Instant::now();
+        let turn = hosts.turn("example.org", delay).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        turn.done(Outcome::Done);
+        hosts.turn("example.org", delay).await.unwrap();
+        assert_eq!(start.elapsed(), delay);
     }
 
     #[tokio::test(start_paused = true)]
