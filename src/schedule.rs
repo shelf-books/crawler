@@ -244,19 +244,17 @@ impl Hosts {
         spacing * (waiting + 1) >= MAX_WAIT
     }
 
-    pub fn served(&self) -> Vec<(String, u64)> {
+    pub fn served(&self) -> Vec<(String, u64, usize)> {
         let hosts = self.0.lock().unwrap();
-        let mut served: Vec<(String, u64)> = hosts
+        let mut served: Vec<(String, u64, usize)> = hosts
             .iter()
             .map(|(name, host)| {
-                (
-                    name.clone(),
-                    std::mem::take(&mut host.state.lock().unwrap().served),
-                )
+                let count = std::mem::take(&mut host.state.lock().unwrap().served);
+                (name.clone(), count, host.waiting.load(Ordering::Relaxed))
             })
-            .filter(|(_, count)| *count > 0)
+            .filter(|(_, count, waiting)| *count > 0 || *waiting > 0)
             .collect();
-        served.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        served.sort_by_key(|(_, count, _)| std::cmp::Reverse(*count));
         served
     }
 }
@@ -396,7 +394,11 @@ mod tests {
             }
         }
         tokio::time::sleep(Duration::from_millis(30_500)).await;
-        let served: HashMap<String, u64> = hosts.served().into_iter().collect();
+        let served: HashMap<String, u64> = hosts
+            .served()
+            .into_iter()
+            .map(|(name, count, _)| (name, count))
+            .collect();
         assert_eq!(served["fast.example"], 31);
         assert_eq!(served["slow.example"], 4);
     }

@@ -162,7 +162,9 @@ impl Service {
             let served = self.crawler.fetcher.served();
             let hosts: Vec<String> = served
                 .iter()
-                .map(|(host, pages)| format!("{host} {pages}/min"))
+                .map(|(host, pages, waiting)| {
+                    format!("{host} {pages}/min {waiting} waiting")
+                })
                 .collect();
             let waiting = self.queue.waiting();
             eprintln!("metrics: queue {waiting}, pages {}", hosts.join(", "));

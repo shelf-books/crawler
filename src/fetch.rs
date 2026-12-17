@@ -277,7 +277,7 @@ impl Fetcher {
         }
     }
 
-    pub fn served(&self) -> Vec<(String, u64)> {
+    pub fn served(&self) -> Vec<(String, u64, usize)> {
         self.hosts.served()
     }
 
