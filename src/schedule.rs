@@ -216,7 +216,11 @@ impl Hosts {
         if host.closed() {
             return None;
         }
-        host.waiting.fetch_add(1, Ordering::Relaxed);
+        let waiting = host.waiting.fetch_add(1, Ordering::Relaxed) as u32;
+        if host.wait(waiting) >= MAX_WAIT {
+            host.waiting.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
         let turn = host.turn.clone().lock_owned().await;
         host.waiting.fetch_sub(1, Ordering::Relaxed);
         if host.closed() {
@@ -240,8 +244,7 @@ impl Hosts {
             return false;
         };
         let waiting = host.waiting.load(Ordering::Relaxed) as u32;
-        let spacing = host.state.lock().unwrap().spacing;
-        spacing * (waiting + 1) >= MAX_WAIT
+        host.wait(waiting) >= MAX_WAIT
     }
 
     pub fn served(&self) -> Vec<(String, u64, usize)> {
@@ -260,6 +263,14 @@ impl Hosts {
 }
 
 impl Host {
+    fn wait(&self, waiting: u32) -> Duration {
+        let state = self.state.lock().unwrap();
+        let next = state.next.unwrap_or_else(Instant::now);
+        let running = self.turn.try_lock().is_err() as u32;
+        next.saturating_duration_since(Instant::now())
+            + state.spacing * (waiting + running)
+    }
+
     fn closed(&self) -> bool {
         let closed_until = self.state.lock().unwrap().closed_until;
         closed_until.is_some_and(|until| Instant::now() < until)
@@ -410,6 +421,8 @@ mod tests {
         let started = Instant::now();
         let turn = hosts.turn("busy.example", second).await.unwrap();
         turn.done(Outcome::Slowed(Some(Duration::from_secs(120))));
+        assert!(hosts.turn("busy.example", second).await.is_none());
+        tokio::time::sleep(Duration::from_secs(70)).await;
         let turn = hosts.turn("busy.example", second).await.unwrap();
         assert!(started.elapsed() >= Duration::from_secs(120));
         turn.done(Outcome::Done);

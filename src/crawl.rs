@@ -66,12 +66,14 @@ impl Crawler {
             let mut pages: FuturesUnordered<_> = planned
                 .iter()
                 .map(|(site, url)| async move {
-                    let body = self.fetcher.get(address(url)).await?;
-                    Some((*site, self.sites[*site].parse(url, &body)))
+                    let body = self.fetcher.get(address(url)).await;
+                    let page = body.map(|body| self.sites[*site].parse(url, &body));
+                    (*site, url, page)
                 })
                 .collect();
-            while let Some(found) = pages.next().await {
-                let Some((site, page)) = found else {
+            while let Some((site, url, page)) = pages.next().await {
+                let Some(page) = page else {
+                    complete &= !self.fetcher.busy(address(url));
                     continue;
                 };
                 saved += self.save(self.sites[site].name(), &target, &page.entities);
