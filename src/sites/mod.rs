@@ -29,29 +29,7 @@ mod wikidata;
 use scraper::{ElementRef, Selector};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Book,
-    Author,
-    Series,
-}
-
-impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Book, Kind::Author, Kind::Series];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Kind::Book => "book",
-            Kind::Author => "author",
-            Kind::Series => "series",
-        }
-    }
-
-    pub fn parse(name: &str) -> Option<Kind> {
-        Kind::ALL.into_iter().find(|kind| kind.name() == name)
-    }
-}
+pub use facts::Kind;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Target {

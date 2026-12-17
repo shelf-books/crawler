@@ -1,6 +1,7 @@
 # Dump format
 
-Format 1. Writer: `src/dump.rs`. Reader: `src/reader.rs`. A reader refuses other formats.
+Format 1. Writer: `src/dump.rs`. Reader: the `facts` crate in `facts/`, which the crawler and
+the site share. A reader refuses other formats.
 
 ## Files
 

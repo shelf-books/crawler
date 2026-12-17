@@ -1,10 +1,9 @@
 use crate::fetch::now;
-use crate::reader::{
-    REF_ROW, TARGET_ROW, key, kind_number, put_text, put_varint, ref_hash,
-};
 use crate::sites::Kind;
+pub use facts::{Fact, MAGIC, Row, VERSION};
+use facts::{REF_ROW, TARGET_ROW, key, put_text, put_varint, ref_hash};
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -12,34 +11,11 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const PART_BYTES: u64 = 256 << 20;
-pub const MAGIC: &[u8; 4] = b"SHCF";
-pub const VERSION: u32 = 1;
 const SECTIONS: [&str; 6] =
     ["blocks", "meta", "names", "block_starts", "targets", "refs"];
 const HEADER: u64 = 256;
 const BLOCK_BYTES: usize = 64 << 10;
 const LEVEL: i32 = 9;
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Fact {
-    pub field: String,
-    pub value: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub detail: String,
-    #[serde(default)]
-    pub sites: u64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Row {
-    pub site: String,
-    pub kind: Kind,
-    pub id: String,
-    pub url: String,
-    pub target: (Kind, u32),
-    pub fetched: i64,
-    pub facts: Vec<Fact>,
-}
 
 #[derive(Serialize)]
 pub struct Line<'a> {
@@ -279,7 +255,7 @@ impl Builder {
     fn entity(&mut self, row: &Row) {
         let site = self.name(&row.site);
         put_varint(&mut self.block, site);
-        put_varint(&mut self.block, kind_number(row.kind));
+        put_varint(&mut self.block, row.kind.number());
         put_text(&mut self.block, &row.id);
         put_text(&mut self.block, &row.url);
         put_varint(&mut self.block, row.fetched.max(0) as u64);
@@ -514,7 +490,8 @@ pub fn run(database: &str, output: &Path, catalogue: &str) -> io::Result<PathBuf
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::reader::{Reader, read_parts};
+    use crate::reader::read_parts;
+    use facts::Reader;
 
     pub fn row(site: &str, kind: Kind, id: &str, target: (Kind, u32)) -> Row {
         Row {
@@ -607,7 +584,7 @@ pub mod tests {
             bytes.len() as u64,
             manifest["facts_bin"]["size"].as_u64().unwrap()
         );
-        let reader = Reader::open(&bytes).unwrap();
+        let reader = Reader::open(bytes.as_slice()).unwrap();
         let found = reader.target(Kind::Book, 7);
         assert_eq!(found.len(), 3);
         assert_eq!(

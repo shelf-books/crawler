@@ -1,0 +1,12 @@
+[package]
+name = "facts"
+version = "0.1.0"
+edition = "2024"
+description = "Reads facts.bin, the crawl dump of book, author and series facts for Shelf"
+repository = "https://github.com/shelf-books/crawler"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+zstd = "0.13"

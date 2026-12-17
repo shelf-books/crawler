@@ -7,7 +7,11 @@ repository = "https://github.com/shelf-books/crawler"
 license = "MIT"
 publish = false
 
+[workspace]
+members = ["facts"]
+
 [dependencies]
+facts = { path = "facts" }
 catalogue = { git = "https://github.com/shelf-books/catalogue" }
 cloudflare-skip = "1.0.1"
 flate2 = "1.1"
