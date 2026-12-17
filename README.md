@@ -195,7 +195,6 @@ $CRAWLER_OUTPUT/
   current -> .dump-<time>/  the one dump to read; every reader uses this path
     manifest.json         release, counts, every file with size and sha256
     facts.bin.000         indexed binary database in 256 MiB parts
-    facts-000.jsonl.zst   the same as JSON lines, one entity per line
 ```
 
 There is only one dump: each new one is written to a hidden directory, `current` is switched

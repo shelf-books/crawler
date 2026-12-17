@@ -10,8 +10,6 @@ current/
   manifest.json
   facts.bin.000         the indexed database, cut into parts
   facts.bin.001
-  facts-000.jsonl.zst   the same data as JSON lines, for anyone
-  facts-001.jsonl.zst
 ```
 
 There is one dump at a time. It is written to a hidden directory `.dump-<time>/`, then the link
@@ -47,9 +45,9 @@ position, an award result) and `sites`: how many sites state the same field and 
 (case and outer spaces ignored) for an entity of the same kind within the target. `sites`
 of 1 means only this site says so.
 
-## JSON lines
+## Lookup output
 
-One entity per line, sorted by target, zstd compressed:
+`crawler lookup <query>` prints one entity per line as JSON:
 
 ```json
 {"site":"isfdb","kind":"book","id":"4242","url":"https://www.isfdb.org/cgi-bin/title.cgi?4242",
@@ -58,7 +56,7 @@ One entity per line, sorted by target, zstd compressed:
           {"field":"date","value":"1988","sites":2}]}
 ```
 
-`detail` is left out when empty. `zstd -dc facts-*.jsonl.zst | jq` reads it.
+`detail` is left out when empty.
 
 ## facts.bin layout
 

@@ -94,60 +94,6 @@ pub fn date(seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-struct Counter {
-    file: BufWriter<File>,
-    written: u64,
-}
-
-impl Write for Counter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written = self.file.write(bytes)?;
-        self.written += written as u64;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
-    }
-}
-
-struct Jsonl {
-    directory: PathBuf,
-    part_bytes: u64,
-    encoder: Option<zstd::Encoder<'static, Counter>>,
-    names: Vec<String>,
-}
-
-impl Jsonl {
-    fn write(&mut self, line: &[u8]) -> io::Result<()> {
-        let limit = self.part_bytes - self.part_bytes / 16;
-        let full = self
-            .encoder
-            .as_ref()
-            .is_some_and(|encoder| encoder.get_ref().written >= limit);
-        if full {
-            self.close()?;
-        }
-        if self.encoder.is_none() {
-            let name = format!("facts-{:03}.jsonl.zst", self.names.len());
-            let file = BufWriter::new(File::create(self.directory.join(&name))?);
-            let counter = Counter { file, written: 0 };
-            self.encoder = Some(zstd::Encoder::new(counter, LEVEL)?);
-            self.names.push(name);
-        }
-        let encoder = self.encoder.as_mut().expect("encoder");
-        encoder.write_all(line)?;
-        encoder.write_all(b"\n")
-    }
-
-    fn close(&mut self) -> io::Result<()> {
-        let Some(encoder) = self.encoder.take() else {
-            return Ok(());
-        };
-        encoder.finish()?.file.flush()
-    }
-}
-
 struct Builder {
     file: BufWriter<File>,
     written: u64,
@@ -158,7 +104,6 @@ struct Builder {
     names: Vec<String>,
     numbers: HashMap<String, u64>,
     counts: Counts,
-    jsonl: Jsonl,
 }
 
 fn folded(text: &str) -> String {
@@ -182,7 +127,7 @@ fn confirm(group: &mut [Row]) {
 }
 
 impl Builder {
-    fn new(directory: &Path, part_bytes: u64) -> io::Result<Builder> {
+    fn new(directory: &Path) -> io::Result<Builder> {
         let mut file = BufWriter::new(File::create(directory.join("facts.bin"))?);
         file.write_all(&[0; HEADER as usize])?;
         Ok(Builder {
@@ -195,12 +140,6 @@ impl Builder {
             names: Vec::new(),
             numbers: HashMap::new(),
             counts: Counts::default(),
-            jsonl: Jsonl {
-                directory: directory.into(),
-                part_bytes,
-                encoder: None,
-                names: Vec::new(),
-            },
         })
     }
 
@@ -244,8 +183,6 @@ impl Builder {
             self.entity(row);
             self.refs
                 .push((ref_hash(&row.site, row.kind, &row.id), row_number));
-            let line = serde_json::to_vec(&Line::from(row)).map_err(io::Error::other)?;
-            self.jsonl.write(&line)?;
         }
         self.counts.targets += 1;
         self.counts.entities += group.len() as u64;
@@ -270,9 +207,8 @@ impl Builder {
         self.counts.facts += row.facts.len() as u64;
     }
 
-    fn finish(mut self, meta: String) -> io::Result<(Counts, Vec<String>)> {
+    fn finish(mut self, meta: String) -> io::Result<Counts> {
         self.close_block()?;
-        self.jsonl.close()?;
         self.block_starts.push(self.written);
         let mut names = Vec::new();
         put_varint(&mut names, self.names.len() as u64);
@@ -325,7 +261,7 @@ impl Builder {
         let mut file = self.file.into_inner().map_err(|error| error.into_error())?;
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&header)?;
-        Ok((self.counts, self.jsonl.names))
+        Ok(self.counts)
     }
 }
 
@@ -386,7 +322,7 @@ pub fn write(
     let temporary = output.join(format!(".{name}.tmp"));
     let _ = std::fs::remove_dir_all(&temporary);
     std::fs::create_dir_all(&temporary)?;
-    let mut builder = Builder::new(&temporary, part_bytes)?;
+    let mut builder = Builder::new(&temporary)?;
     let mut group: Vec<Row> = Vec::new();
     for row in rows {
         if group
@@ -403,16 +339,13 @@ pub fn write(
     }
     let created = now();
     let meta = format!("format={VERSION}\nrelease={name}\ncatalogue={catalogue}\n");
-    let (counts, jsonl) = builder.finish(meta + &format!("created={created}\n"))?;
+    let counts = builder.finish(meta + &format!("created={created}\n"))?;
     let whole_path = temporary.join("facts.bin");
     let whole = checksum(&whole_path)?;
     let parts = split(&whole_path, part_bytes)?;
     std::fs::remove_file(&whole_path)?;
-    let mut files = parts;
+    let files = parts;
     let parts = files.iter().map(|part| part.name.clone()).collect();
-    for name in jsonl {
-        files.push(checksum(&temporary.join(name))?);
-    }
     let manifest = Manifest {
         format: VERSION,
         release: name.into(),
@@ -605,13 +538,6 @@ pub mod tests {
         let authors = reader.find("isfdb", Kind::Author, "77");
         assert_eq!(authors, [(Kind::Book, 7), (Kind::Author, 3)]);
         assert!(reader.find("isfdb", Kind::Book, "77").is_empty());
-
-        let jsonl = std::fs::File::open(directory.join("facts-000.jsonl.zst")).unwrap();
-        let text = String::from_utf8(zstd::decode_all(jsonl).unwrap()).unwrap();
-        let first: serde_json::Value =
-            serde_json::from_str(text.lines().next().unwrap()).unwrap();
-        assert_eq!(first["target"], "book:7");
-        assert_eq!(first["facts"][1]["sites"], 2);
 
         let lines = crate::reader::lookup(&output, "isfdb:author:77").unwrap();
         assert_eq!(lines.len(), 4);
