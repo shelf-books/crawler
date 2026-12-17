@@ -82,7 +82,7 @@ impl Service {
             Err(error) => return eprintln!("catalogue {}: {error}", catalogue.display()),
         };
         if release == known {
-            return eprintln!("catalogue {known} is current");
+            return;
         }
         let service = self.clone();
         let seeded = tokio::task::spawn_blocking(move || {
