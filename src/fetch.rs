@@ -325,6 +325,7 @@ impl Fetcher {
                     });
                 }
                 Fetched::Slowed(retry_after) => {
+                    eprintln!("slowed by {host}, retry after {retry_after:?}");
                     turn.done(Outcome::Slowed(retry_after));
                     continue;
                 }
