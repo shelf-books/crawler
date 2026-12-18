@@ -9,6 +9,7 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 
 const RERUN_AFTER: i64 = 90 * 86400;
+const RERUN_INCOMPLETE_AFTER: i64 = 30 * 86400;
 const RETRY_PARTIAL: i64 = 86400;
 const MAX_WAIT: Duration = Duration::from_secs(60);
 const CLAIM_BATCH: usize = 64;
@@ -38,6 +39,8 @@ impl Queue {
     pub fn open(path: &str) -> Queue {
         let connection = Connection::open(path).expect("open database");
         connection.execute_batch(SCHEMA).expect("queue schema");
+        let missing = "ALTER TABLE queue ADD COLUMN missing INTEGER NOT NULL DEFAULT 0";
+        let _ = connection.execute(missing, []);
         Queue {
             connection: Mutex::new(connection),
             claimed: Mutex::default(),
@@ -88,28 +91,21 @@ impl Queue {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction()?;
         let mut rows: Vec<(String, i64, String)> = Vec::new();
+        let due = [now() - RERUN_AFTER, now() - RERUN_INCOMPLETE_AFTER];
+        let rerun = "done < CASE WHEN missing > 0 THEN ?2 ELSE ?1 END
+                     ORDER BY missing DESC, done";
         for (sql, due) in [
-            (
-                "WHERE claimed = 0 AND done IS NULL ORDER BY priority",
-                i64::MAX,
-            ),
-            (
-                "WHERE claimed = 0 AND done < ?1 ORDER BY done",
-                now() - RERUN_AFTER,
-            ),
+            ("done IS NULL AND ?1 = ?2 ORDER BY priority", [0, 0]),
+            (rerun, due),
         ] {
             let wanted = CLAIM_BATCH - rows.len();
-            let sql = format!("SELECT kind, id, target FROM queue {sql} LIMIT {wanted}");
+            let sql = format!(
+                "SELECT kind, id, target FROM queue
+                 WHERE claimed = 0 AND {sql} LIMIT {wanted}"
+            );
             let mut select = transaction.prepare_cached(&sql)?;
-            let parameters = if sql.contains("?1") {
-                vec![due]
-            } else {
-                vec![]
-            };
             let found = select
-                .query_map(rusqlite::params_from_iter(parameters), |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })?;
+                .query_map(due, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
             rows.extend(found.collect::<rusqlite::Result<Vec<_>>>()?);
         }
         {
@@ -434,6 +430,25 @@ mod tests {
         assert!(hosts.turn("blocking.example", second).await.is_none());
         tokio::time::sleep(BREAK_FOR).await;
         assert!(hosts.turn("blocking.example", second).await.is_some());
+    }
+
+    #[test]
+    fn reruns_incomplete_targets_sooner_and_first() {
+        let queue = Queue::open(":memory:");
+        let targets = [
+            (target(1, "Whole"), 1),
+            (target(2, "Gaps"), 2),
+            (target(3, "Few"), 3),
+        ];
+        seed(&queue, &targets);
+        let connection = queue.connection.lock().unwrap();
+        let done = now() - RERUN_INCOMPLETE_AFTER - 60;
+        let update = "UPDATE queue SET done = ?, missing = id - 1";
+        connection.execute(update, [done]).unwrap();
+        drop(connection);
+        assert_eq!(queue.claim().unwrap().name, "Few");
+        assert_eq!(queue.claim().unwrap().name, "Gaps");
+        assert!(queue.claim().is_none());
     }
 
     #[test]

@@ -1,21 +1,17 @@
 use crate::fetch::now;
 use crate::sites::Kind;
-pub use facts::{Fact, MAGIC, Row, VERSION};
-use facts::{REF_ROW, TARGET_ROW, key, put_text, put_varint, ref_hash};
+use crate::verify::{CHANGED, CONFLICT, MODIFIED, derived, expected, verify};
+use facts::{Builder, Counts, VERSION};
+pub use facts::{Fact, Row};
 use rusqlite::Connection;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const PART_BYTES: u64 = 256 << 20;
-const SECTIONS: [&str; 6] =
-    ["blocks", "meta", "names", "block_starts", "targets", "refs"];
-const HEADER: u64 = 256;
-const BLOCK_BYTES: usize = 64 << 10;
-const LEVEL: i32 = 9;
 
 #[derive(Serialize)]
 pub struct Line<'a> {
@@ -56,13 +52,6 @@ pub struct Whole {
     pub parts: Vec<String>,
 }
 
-#[derive(Serialize, Debug, Default)]
-pub struct Counts {
-    pub targets: u64,
-    pub entities: u64,
-    pub facts: u64,
-}
-
 #[derive(Serialize, Debug)]
 pub struct Manifest {
     pub format: u32,
@@ -72,6 +61,8 @@ pub struct Manifest {
     pub counts: Counts,
     pub facts_bin: Whole,
     pub files: Vec<Listed>,
+    pub sites: BTreeMap<String, SiteStats>,
+    pub completeness: BTreeMap<String, Completeness>,
 }
 
 pub fn date(seconds: i64) -> String {
@@ -94,174 +85,72 @@ pub fn date(seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-struct Builder {
-    file: BufWriter<File>,
-    written: u64,
-    block: Vec<u8>,
-    block_starts: Vec<u64>,
-    targets: Vec<(u64, u32, u32)>,
-    refs: Vec<(u64, u32)>,
-    names: Vec<String>,
-    numbers: HashMap<String, u64>,
-    counts: Counts,
+#[derive(Serialize, Debug, Default)]
+pub struct SiteStats {
+    pub entities: u64,
+    pub facts: u64,
+    pub confirmed: u64,
+    pub conflicts: u64,
+    pub oldest: i64,
+    pub newest: i64,
 }
 
-fn folded(text: &str) -> String {
-    text.trim().to_lowercase()
+#[derive(Serialize, Debug, Default)]
+pub struct Completeness {
+    pub targets: u64,
+    pub complete: u64,
+    pub fields: BTreeMap<String, f64>,
 }
 
-fn confirm(group: &mut [Row]) {
-    let mut agreeing: HashMap<(Kind, String, String), HashSet<String>> = HashMap::new();
-    for row in group.iter() {
-        for fact in &row.facts {
-            let key = (row.kind, fact.field.clone(), folded(&fact.value));
-            agreeing.entry(key).or_default().insert(row.site.clone());
-        }
-    }
-    for row in group.iter_mut() {
-        for fact in &mut row.facts {
-            let key = (row.kind, fact.field.clone(), folded(&fact.value));
-            fact.sites = agreeing[&key].len() as u64;
-        }
-    }
+#[derive(Default)]
+struct Tally {
+    sites: BTreeMap<String, SiteStats>,
+    targets: BTreeMap<&'static str, (u64, u64, BTreeMap<&'static str, u64>)>,
 }
 
-impl Builder {
-    fn new(directory: &Path) -> io::Result<Builder> {
-        let mut file = BufWriter::new(File::create(directory.join("facts.bin"))?);
-        file.write_all(&[0; HEADER as usize])?;
-        Ok(Builder {
-            file,
-            written: 0,
-            block: Vec::new(),
-            block_starts: Vec::new(),
-            targets: Vec::new(),
-            refs: Vec::new(),
-            names: Vec::new(),
-            numbers: HashMap::new(),
-            counts: Counts::default(),
-        })
+impl Tally {
+    fn add(&mut self, group: &[Row], missing: &[&str]) {
+        for row in group {
+            let stats = self.sites.entry(row.site.clone()).or_default();
+            let counted = row.facts.iter().filter(|fact| fact.sites > 0);
+            stats.entities += 1;
+            stats.facts += counted.clone().count() as u64;
+            stats.confirmed += counted.filter(|fact| fact.sites > 1).count() as u64;
+            let conflicts = row.facts.iter().filter(|fact| fact.field == CONFLICT);
+            stats.conflicts += conflicts.count() as u64;
+            stats.oldest = match stats.oldest {
+                0 => row.fetched,
+                oldest => oldest.min(row.fetched),
+            };
+            stats.newest = stats.newest.max(row.fetched);
+        }
+        let kind = group[0].target.0;
+        let (targets, complete, fields) = self.targets.entry(kind.name()).or_default();
+        *targets += 1;
+        *complete += u64::from(missing.is_empty());
+        for field in expected(kind) {
+            *fields.entry(field).or_default() += u64::from(!missing.contains(field));
+        }
     }
 
-    fn name(&mut self, text: &str) -> u64 {
-        if let Some(number) = self.numbers.get(text) {
-            return *number;
-        }
-        let number = self.names.len() as u64;
-        self.names.push(text.into());
-        self.numbers.insert(text.into(), number);
-        number
-    }
-
-    fn close_block(&mut self) -> io::Result<()> {
-        if self.block.is_empty() {
-            return Ok(());
-        }
-        let compressed = zstd::bulk::compress(&self.block, LEVEL)?;
-        self.file.write_all(&compressed)?;
-        self.block_starts.push(self.written);
-        self.written += compressed.len() as u64;
-        self.block.clear();
-        Ok(())
-    }
-
-    fn add(&mut self, group: &mut [Row]) -> io::Result<()> {
-        let target = key(group[0].target.0, group[0].target.1);
-        if self.targets.last().is_some_and(|last| last.0 >= target) {
-            let message = "rows are not sorted by target";
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
-        }
-        confirm(group);
-        if self.block.len() >= BLOCK_BYTES {
-            self.close_block()?;
-        }
-        let row_number = self.targets.len() as u32;
-        let block = self.block_starts.len() as u32;
-        self.targets.push((target, block, self.block.len() as u32));
-        put_varint(&mut self.block, group.len() as u64);
-        for row in group.iter() {
-            self.entity(row);
-            self.refs
-                .push((ref_hash(&row.site, row.kind, &row.id), row_number));
-        }
-        self.counts.targets += 1;
-        self.counts.entities += group.len() as u64;
-        Ok(())
-    }
-
-    fn entity(&mut self, row: &Row) {
-        let site = self.name(&row.site);
-        put_varint(&mut self.block, site);
-        put_varint(&mut self.block, row.kind.number());
-        put_text(&mut self.block, &row.id);
-        put_text(&mut self.block, &row.url);
-        put_varint(&mut self.block, row.fetched.max(0) as u64);
-        put_varint(&mut self.block, row.facts.len() as u64);
-        for fact in &row.facts {
-            let field = self.name(&fact.field);
-            put_varint(&mut self.block, field);
-            put_text(&mut self.block, &fact.value);
-            put_text(&mut self.block, &fact.detail);
-            put_varint(&mut self.block, fact.sites);
-        }
-        self.counts.facts += row.facts.len() as u64;
-    }
-
-    fn finish(mut self, meta: String) -> io::Result<Counts> {
-        self.close_block()?;
-        self.block_starts.push(self.written);
-        let mut names = Vec::new();
-        put_varint(&mut names, self.names.len() as u64);
-        for name in &self.names {
-            put_text(&mut names, name);
-        }
-        let block_starts = self
-            .block_starts
+    fn completeness(&self) -> BTreeMap<String, Completeness> {
+        let percent =
+            |count: u64, total: u64| (count * 1000 / total.max(1)) as f64 / 10.0;
+        let kinds = self
+            .targets
             .iter()
-            .flat_map(|start| start.to_le_bytes());
-        let targets = self.targets.iter().flat_map(|(target, block, offset)| {
-            let target = target.to_le_bytes().into_iter();
-            target
-                .chain(block.to_le_bytes())
-                .chain(offset.to_le_bytes())
-        });
-        self.refs.sort_unstable();
-        let refs = self.refs.iter().flat_map(|(hash, row)| {
-            hash.to_le_bytes().into_iter().chain(row.to_le_bytes())
-        });
-        let contents: [Vec<u8>; 5] = [
-            meta.into_bytes(),
-            names,
-            block_starts.collect(),
-            targets.collect(),
-            refs.collect(),
-        ];
-        debug_assert_eq!(contents[3].len(), self.targets.len() * TARGET_ROW);
-        debug_assert_eq!(contents[4].len(), self.refs.len() * REF_ROW);
-        let mut table = vec![(HEADER, self.written)];
-        let mut offset = HEADER + self.written;
-        for content in &contents {
-            let padding = offset.next_multiple_of(8) - offset;
-            self.file.write_all(&vec![0; padding as usize])?;
-            offset += padding;
-            self.file.write_all(content)?;
-            table.push((offset, content.len() as u64));
-            offset += content.len() as u64;
-        }
-        let mut header = MAGIC.to_vec();
-        header.extend(VERSION.to_le_bytes());
-        header.extend((SECTIONS.len() as u32).to_le_bytes());
-        for (name, (offset, length)) in SECTIONS.iter().zip(table) {
-            let mut padded = [0u8; 24];
-            padded[..name.len()].copy_from_slice(name.as_bytes());
-            header.extend(padded);
-            header.extend(offset.to_le_bytes());
-            header.extend(length.to_le_bytes());
-        }
-        let mut file = self.file.into_inner().map_err(|error| error.into_error())?;
-        file.seek(SeekFrom::Start(0))?;
-        file.write_all(&header)?;
-        Ok(self.counts)
+            .map(|(kind, (targets, complete, fields))| {
+                let fields = fields
+                    .iter()
+                    .map(|(field, count)| (field.to_string(), percent(*count, *targets)));
+                let completeness = Completeness {
+                    targets: *targets,
+                    complete: *complete,
+                    fields: fields.collect(),
+                };
+                (kind.to_string(), completeness)
+            });
+        kinds.collect()
     }
 }
 
@@ -318,28 +207,38 @@ pub fn write(
     catalogue: &str,
     rows: impl Iterator<Item = Row>,
     part_bytes: u64,
+    mut checked: impl FnMut((Kind, u32), usize),
 ) -> io::Result<PathBuf> {
     let temporary = output.join(format!(".{name}.tmp"));
     let _ = std::fs::remove_dir_all(&temporary);
     std::fs::create_dir_all(&temporary)?;
-    let mut builder = Builder::new(&temporary)?;
+    let file = BufWriter::new(File::create(temporary.join("facts.bin"))?);
+    let mut builder = Builder::new(file)?;
+    let mut tally = Tally::default();
+    let mut add = |group: &mut Vec<Row>| {
+        let missing = verify(group);
+        checked(group[0].target, missing.len());
+        tally.add(group, &missing);
+        let added = builder.add(group);
+        group.clear();
+        added
+    };
     let mut group: Vec<Row> = Vec::new();
     for row in rows {
         if group
             .first()
             .is_some_and(|first| first.target != row.target)
         {
-            builder.add(&mut group)?;
-            group.clear();
+            add(&mut group)?;
         }
         group.push(row);
     }
     if !group.is_empty() {
-        builder.add(&mut group)?;
+        add(&mut group)?;
     }
     let created = now();
     let meta = format!("format={VERSION}\nrelease={name}\ncatalogue={catalogue}\n");
-    let counts = builder.finish(meta + &format!("created={created}\n"))?;
+    let (_, counts) = builder.finish(&(meta + &format!("created={created}\n")))?;
     let whole_path = temporary.join("facts.bin");
     let whole = checksum(&whole_path)?;
     let parts = split(&whole_path, part_bytes)?;
@@ -358,6 +257,8 @@ pub fn write(
             parts,
         },
         files,
+        completeness: tally.completeness(),
+        sites: tally.sites,
     };
     let json = serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?;
     std::fs::write(temporary.join("manifest.json"), json)?;
@@ -386,38 +287,85 @@ fn parse_target(target: &str) -> Option<(Kind, u32)> {
     Some((Kind::parse(kind)?, id.parse().ok()?))
 }
 
+fn read_row(row: &rusqlite::Row) -> rusqlite::Result<Option<Row>> {
+    let kind: String = row.get(1)?;
+    let target: String = row.get(4)?;
+    let facts: String = row.get(6)?;
+    let changed: i64 = row.get(7)?;
+    let modified: String = row.get(8)?;
+    let mut facts: Vec<Fact> = serde_json::from_str(&facts).unwrap_or_default();
+    if changed > 0 {
+        facts.push(derived(CHANGED, &date(changed), ""));
+    }
+    if !modified.is_empty() {
+        facts.push(derived(MODIFIED, &modified, ""));
+    }
+    let found = Kind::parse(&kind).zip(parse_target(&target));
+    Ok(found.map(|(kind, target)| Row {
+        site: row.get(0).unwrap_or_default(),
+        kind,
+        id: row.get(2).unwrap_or_default(),
+        url: row.get(3).unwrap_or_default(),
+        target,
+        fetched: row.get(5).unwrap_or_default(),
+        facts,
+    }))
+}
+
+fn save_missing(connection: &mut Connection, missing: &[((Kind, u32), usize)]) {
+    let saved = connection.transaction().and_then(|transaction| {
+        {
+            let sql = "UPDATE queue SET missing = ? WHERE kind = ? AND id = ?";
+            let mut update = transaction.prepare_cached(sql)?;
+            for ((kind, id), count) in missing {
+                update.execute(rusqlite::params![*count as i64, kind.name(), id])?;
+            }
+        }
+        transaction.commit()
+    });
+    if let Err(error) = saved {
+        eprintln!("saving missing fields failed: {error}");
+    }
+}
+
 pub fn run(database: &str, output: &Path, catalogue: &str) -> io::Result<PathBuf> {
     let connection = Connection::open(database).map_err(io::Error::other)?;
+    let mut writer = Connection::open(database).map_err(io::Error::other)?;
+    writer
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .map_err(io::Error::other)?;
     let mut statement = connection
         .prepare(
-            "SELECT site, kind, id, url, target, fetched, facts FROM records
+            "SELECT site, kind, id, url, target, fetched, facts, changed, modified
+             FROM records
              ORDER BY CASE substr(target, 1, instr(target, ':') - 1)
                 WHEN 'book' THEN 0 WHEN 'author' THEN 1 ELSE 2 END,
                 CAST(substr(target, instr(target, ':') + 1) AS INTEGER), site, kind, id",
         )
         .map_err(io::Error::other)?;
     let rows = statement
-        .query_map([], |row| {
-            let kind: String = row.get(1)?;
-            let target: String = row.get(4)?;
-            let facts: String = row.get(6)?;
-            Ok(Kind::parse(&kind)
-                .zip(parse_target(&target))
-                .map(|(kind, target)| Row {
-                    site: row.get(0).unwrap_or_default(),
-                    kind,
-                    id: row.get(2).unwrap_or_default(),
-                    url: row.get(3).unwrap_or_default(),
-                    target,
-                    fetched: row.get(5).unwrap_or_default(),
-                    facts: serde_json::from_str(&facts).unwrap_or_default(),
-                }))
-        })
+        .query_map([], read_row)
         .map_err(io::Error::other)?;
     let rows = rows.filter_map(Result::ok).flatten();
     std::fs::create_dir_all(output)?;
     let name = format!("crawl-{}", date(now()));
-    write(output, &name, catalogue, rows, PART_BYTES)
+    let mut missing = Vec::new();
+    let written = write(
+        output,
+        &name,
+        catalogue,
+        rows,
+        PART_BYTES,
+        |target, count| {
+            missing.push((target, count));
+            if missing.len() >= 10_000 {
+                save_missing(&mut writer, &missing);
+                missing.clear();
+            }
+        },
+    );
+    save_missing(&mut writer, &missing);
+    written
 }
 
 #[cfg(test)]
@@ -496,6 +444,7 @@ pub mod tests {
             "r1",
             fixtures().into_iter(),
             64 << 10,
+            |_, _| {},
         )
         .unwrap();
         let manifest: serde_json::Value = serde_json::from_slice(
@@ -504,6 +453,10 @@ pub mod tests {
         .unwrap();
         assert_eq!(manifest["counts"]["targets"], 2994);
         assert_eq!(manifest["counts"]["entities"], 2996);
+        assert_eq!(manifest["sites"]["isfdb"]["entities"], 3);
+        assert_eq!(manifest["sites"]["isfdb"]["confirmed"], 1);
+        assert_eq!(manifest["completeness"]["book"]["targets"], 2993);
+        assert_eq!(manifest["completeness"]["author"]["fields"]["name"], 100.0);
         let parts = manifest["facts_bin"]["parts"].as_array().unwrap();
         assert!(parts.len() > 1);
         for file in manifest["files"].as_array().unwrap() {
@@ -554,7 +507,9 @@ pub mod tests {
         let mut written = Vec::new();
         for _ in 0..3 {
             let rows = fixtures().into_iter();
-            written.push(write(&output, "crawl", "r1", rows, PART_BYTES).unwrap());
+            written.push(
+                write(&output, "crawl", "r1", rows, PART_BYTES, |_, _| {}).unwrap(),
+            );
         }
         let mut dumps: Vec<_> = std::fs::read_dir(&output)
             .unwrap()
@@ -577,7 +532,17 @@ pub mod tests {
             row("isfdb", Kind::Book, "1", (Kind::Author, 1)),
             row("isfdb", Kind::Book, "2", (Kind::Book, 1)),
         ];
-        assert!(write(&output, "crawl", "r1", rows.into_iter(), PART_BYTES).is_err());
+        assert!(
+            write(
+                &output,
+                "crawl",
+                "r1",
+                rows.into_iter(),
+                PART_BYTES,
+                |_, _| {}
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(output);
     }
 }

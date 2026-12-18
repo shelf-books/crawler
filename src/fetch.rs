@@ -277,6 +277,14 @@ impl Fetcher {
         }
     }
 
+    pub fn modified(&self, url: &str) -> String {
+        let modified = self.cached(url).map(|cached| cached.modified);
+        let modified = modified.filter(|modified| !modified.is_empty());
+        modified.map_or_else(String::new, |modified| {
+            crate::sites::fields::date(&modified)
+        })
+    }
+
     pub fn served(&self) -> Vec<(String, u64, usize)> {
         self.hosts.served()
     }

@@ -169,7 +169,7 @@ pub const IDS: [(&str, &str); 29] = [
     ("P14395", "lubimyczytac-book"),
 ];
 
-const LANGUAGES: [(&str, &str); 22] = [
+pub const LANGUAGES: [(&str, &str); 22] = [
     ("English", "en"),
     ("German", "de"),
     ("French", "fr"),

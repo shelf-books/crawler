@@ -59,6 +59,7 @@ pub const FOLLOWERS_COUNT: &str = "followers_count";
 pub const PART: &str = "part";
 pub const WIKIPEDIA: &str = "wikipedia";
 pub const LINK: &str = "link";
+pub const EDITION: &str = "edition";
 
 const MONTHS: [&str; 12] = [
     "january",

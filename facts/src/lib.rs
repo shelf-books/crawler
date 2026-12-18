@@ -1,11 +1,17 @@
+pub mod shops;
+mod write;
+
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::ops::{Deref, Range};
+
+pub use write::{Builder, Counts, write};
 
 pub const MAGIC: &[u8; 4] = b"SHCF";
 pub const VERSION: u32 = 1;
 pub const TARGET_ROW: usize = 16;
 pub const REF_ROW: usize = 12;
+pub const ISBN_ROW: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -65,6 +71,91 @@ pub fn ref_hash(site: &str, kind: Kind, id: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Edition {
+    pub id: String,
+    pub language: String,
+    pub published: String,
+    pub publisher: String,
+    pub format: String,
+    pub pages: String,
+    pub title: String,
+}
+
+impl Edition {
+    pub fn detail(&self) -> String {
+        let parts = [
+            &self.language,
+            &self.published,
+            &self.publisher,
+            &self.format,
+            &self.pages,
+            &self.title,
+        ];
+        let parts = parts.map(|part| part.replace('|', "/"));
+        parts.join("|").trim_end_matches('|').to_string()
+    }
+
+    pub fn parse(value: &str, detail: &str) -> Edition {
+        let mut parts = detail.splitn(6, '|').map(String::from);
+        let mut next = || parts.next().unwrap_or_default();
+        Edition {
+            id: value.into(),
+            language: next(),
+            published: next(),
+            publisher: next(),
+            format: next(),
+            pages: next(),
+            title: next(),
+        }
+    }
+}
+
+fn digits(text: &str) -> Option<Vec<u32>> {
+    text.chars()
+        .map(|character| character.to_digit(10))
+        .collect()
+}
+
+fn is_isbn10(text: &str) -> bool {
+    let (body, last) = text.split_at(9);
+    let check = match last {
+        "X" | "x" => Some(10),
+        _ => last.parse().ok(),
+    };
+    let (Some(body), Some(check)) = (digits(body), check) else {
+        return false;
+    };
+    let weights = (2..=10).rev();
+    let sum: u32 = body
+        .iter()
+        .zip(weights)
+        .map(|(digit, weight)| digit * weight)
+        .sum();
+    (sum + check).is_multiple_of(11)
+}
+
+fn check_digit(twelve: &str) -> Option<u32> {
+    let weights = [1, 3].into_iter().cycle();
+    let sum: u32 = digits(twelve)?
+        .iter()
+        .zip(weights)
+        .map(|(digit, weight)| digit * weight)
+        .sum();
+    Some((10 - sum % 10) % 10)
+}
+
+pub fn isbn13(text: &str) -> Option<String> {
+    let kept: String = text.chars().filter(char::is_ascii_alphanumeric).collect();
+    let twelve = match kept.len() {
+        10 if is_isbn10(&kept) => format!("978{}", &kept[..9]),
+        13 => kept[..12].to_string(),
+        _ => return None,
+    };
+    let isbn = format!("{twelve}{}", check_digit(&twelve)?);
+    (kept.len() == 10 || isbn == kept).then_some(isbn)
 }
 
 pub fn put_varint(out: &mut Vec<u8>, mut value: u64) {
@@ -140,6 +231,7 @@ pub struct Reader<B> {
     block_starts: Range<usize>,
     targets: Range<usize>,
     refs: Range<usize>,
+    isbns: Option<Range<usize>>,
 }
 
 impl<B: Deref<Target = [u8]>> Reader<B> {
@@ -176,6 +268,7 @@ impl<B: Deref<Target = [u8]>> Reader<B> {
             block_starts: section("block_starts")?,
             targets: section("targets")?,
             refs: section("refs")?,
+            isbns: section("isbns").ok(),
             bytes,
         })
     }
@@ -220,6 +313,20 @@ impl<B: Deref<Target = [u8]>> Reader<B> {
             })
         });
         let keys = matching.map(|row| u64_at(self.targets(), row * TARGET_ROW));
+        keys.filter_map(target_of).collect()
+    }
+
+    pub fn isbn(&self, isbn: &str) -> Vec<(Kind, u32)> {
+        let (Some(isbns), Some(isbn)) = (&self.isbns, isbn13(isbn)) else {
+            return Vec::new();
+        };
+        let wanted: u64 = isbn.parse().unwrap_or_default();
+        let rows = &self.bytes[isbns.clone()];
+        let first = lower_bound(rows, ISBN_ROW, wanted);
+        let found = (first..rows.len() / ISBN_ROW)
+            .take_while(|row| u64_at(rows, row * ISBN_ROW) == wanted)
+            .map(|row| u32_at(rows, row * ISBN_ROW + 8) as usize);
+        let keys = found.map(|row| u64_at(self.targets(), row * TARGET_ROW));
         keys.filter_map(target_of).collect()
     }
 
@@ -292,6 +399,37 @@ mod tests {
         let read: Vec<_> = (0..5).map(|_| cursor.varint().unwrap()).collect();
         assert_eq!(read, [0, 127, 128, 300, u64::MAX]);
         assert_eq!(cursor.varint(), None);
+    }
+
+    #[test]
+    fn normalizes_isbns() {
+        assert_eq!(isbn13("0-306-40615-2").as_deref(), Some("9780306406157"));
+        assert_eq!(
+            isbn13("978-0-306-40615-7").as_deref(),
+            Some("9780306406157")
+        );
+        assert_eq!(isbn13("080442957X").as_deref(), Some("9780804429573"));
+        assert_eq!(isbn13("0-306-40615-3"), None);
+        assert_eq!(isbn13("9780306406158"), None);
+        assert_eq!(isbn13("12345"), None);
+    }
+
+    #[test]
+    fn round_trips_editions() {
+        let edition = Edition {
+            id: "9780306406157".into(),
+            language: "en".into(),
+            published: "1987-03".into(),
+            publisher: "Northmark | House".into(),
+            title: "The Glass Orchard".into(),
+            ..Edition::default()
+        };
+        let detail = edition.detail();
+        assert_eq!(detail, "en|1987-03|Northmark / House|||The Glass Orchard");
+        let read = Edition::parse(&edition.id, &detail);
+        assert_eq!(read.publisher, "Northmark / House");
+        assert_eq!(read.title, edition.title);
+        assert_eq!(Edition::parse("77", "de").published, "");
     }
 
     #[test]

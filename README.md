@@ -200,8 +200,10 @@ $CRAWLER_OUTPUT/
 There is only one dump: each new one is written to a hidden directory, `current` is switched
 to it atomically, and older dumps are deleted (the one before stays until the next dump, so
 downloads in progress finish). Every fact
-keeps its provenance (site, the site's id, URL, fetch time) and `sites`, the number of sites
-that agree on it for the same target. `facts.bin` is sorted by catalogue target and indexed
+keeps its provenance (site, the site's id, URL, fetch time) and `sites`, the number of
+independent sites that agree on it for the same real entity; disagreements are flagged as
+`conflict` facts, never resolved silently. Facts that changed are kept in the `history`
+table of the database (the removed facts and when they were replaced). `facts.bin` is sorted by catalogue target and indexed
 by catalogue id and by site id; a lookup takes about 30 µs on a memory mapped file. The
 layout, byte by byte, is in [docs/format.md](docs/format.md). Look up the newest dump with
 

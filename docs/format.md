@@ -1,7 +1,9 @@
 # Dump format
 
-Format 1. Writer: `src/dump.rs`. Reader: the `facts` crate in `facts/`, which the crawler and
-the site share. A reader refuses other formats.
+Format 1. Reader and writer: the `facts` crate in `facts/`, which the crawler and the site
+share (`facts::Reader`, `facts::Builder`, and `facts::write(&rows)` for test fixtures). The
+crawler's dump (`src/dump.rs`) checks the facts of each target (`src/verify.rs`) before it
+writes them. A reader refuses other formats.
 
 ## Files
 
@@ -24,9 +26,11 @@ Every file is at most 256 MiB.
 | `release` | name of the dump, `crawl-<date>`; `created` tells dumps of one day apart |
 | `created` | Unix seconds |
 | `catalogue` | release of the catalogue `books.bin` the targets refer to |
-| `counts` | `targets`, `entities`, `facts` |
+| `counts` | `targets`, `entities`, `facts`, `isbns` (indexed ISBNs), `shared_isbns` (ISBNs indexed for more than one target, a hint at duplicate works) |
 | `facts_bin` | `size` and `sha256` of the whole `facts.bin`, `parts` its file names in order |
 | `files` | every file with `name`, `size`, `sha256` |
+| `sites` | per site: `entities`, `facts` (stated facts), `confirmed` (of those, stated by another site too), `conflicts`, `oldest` and `newest` fetch (Unix seconds). `confirmed / facts` and `conflicts / facts` measure how reliable a site is |
+| `completeness` | per target kind: `targets`, `complete` (targets with every expected field) and per expected field the percentage of targets that have it |
 
 `facts.bin` is cut into parts of exactly 256 MiB (the last one shorter) without regard to
 what is in them, so `cat facts.bin.* > facts.bin` gives the whole. Each part is a whole
@@ -41,9 +45,30 @@ crawling a target: site, kind, the site's id, URL, when it was fetched and its f
 same site entity can belong to several targets (an author page reached from many books).
 
 A *fact* is `field`, `value`, `detail` (the qualifier: a linked site id, a language, a
-position, an award result) and `sites`: how many sites state the same field and value
-(case and outer spaces ignored) for an entity of the same kind within the target. `sites`
-of 1 means only this site says so.
+position, an award result) and `sites`: how many independent sites state the same value for
+the same real entity within the target. `sites` of 1 means only this site says so.
+
+Entities of one target are matched first. Entities of the target's own kind (the books of a
+book target) all describe the target. Other entities (the authors and series of a book) are
+matched by ids (an entity's own id, the ids of other sites it links to, ISBNs) and then by
+normalized names; two authors of one book never confirm each other. Values are compared
+normalized: case, spaces and punctuation are ignored, ISBN-10 counts as its ISBN-13, a
+title confirms an alternative or original title, a language name its code, and dates of
+different precision agree when one starts with the other (`1987` and `1987-03-03`).
+
+Facts the dump derives have `sites` 0:
+
+| Field | Value | Detail |
+| --- | --- | --- |
+| `match` | number of the real entity within the target, `0` for the target itself | how it was matched: `id` (shared id or ISBN, high confidence), `name` (same normalized name, medium), `target` (reached from the target's own links only), `single` (matched nothing) |
+| `conflict` | a field that holds one value (`born`, `died`, `gender`, `first_published`, `original_language`) | the other sites' values that disagree, joined by ` \| `. Nothing is chosen: the reader sees both |
+| `changed` | ISO date when the site's facts for this entity last changed | |
+| `modified` | ISO date of the page's `Last-Modified` header, where the site sends one | |
+
+An `edition` fact describes one edition of a work: value is its ISBN-13, or the site's own
+edition id when it has no ISBN; detail is `language|published|publisher|format|pages|title`
+(empty trailing parts are left out, `|` inside a part becomes `/`). `facts::Edition::parse`
+reads it.
 
 ## Lookup output
 
@@ -72,10 +97,12 @@ Kinds are numbered `book` 0, `author` 1, `series` 2. A target's *key* is the u64
 | --- | --- | --- |
 | 0 | 4 | `SHCF` |
 | 4 | 4 | u32 version, 1 |
-| 8 | 4 | u32 section count, 6 |
+| 8 | 4 | u32 section count, 7 |
 | 12 | 40 each | per section: 24 byte NUL padded name, u64 offset, u64 length |
 
-Data starts at byte 256. Sections start at multiples of 8; readers find them by name.
+Data starts at byte 512 (256 in dumps before the `isbns` section). Sections start at
+multiples of 8; readers find them by name and ignore names they do not know, so older
+readers read newer dumps.
 
 ### Sections
 
@@ -87,6 +114,7 @@ Data starts at byte 256. Sections start at multiples of 8; readers find them by 
 | `block_starts` | u64 per block: offset of its frame in `blocks`, then one more u64 for the end |
 | `targets` | 16 byte rows sorted by key: u64 key, u32 block, u32 offset in the unpacked block |
 | `refs` | 12 byte rows sorted by hash: u64 hash, u32 row in `targets` |
+| `isbns` | 12 byte rows sorted by ISBN: u64 ISBN-13 as a number, u32 row in `targets`. Optional |
 
 A block unpacks to at most about 64 KiB of target records (a single larger record gets a
 block of its own). A *target record* is a varint entity count and per entity:
@@ -109,6 +137,9 @@ to. A reader checks the target record for the entity, so hash collisions only co
 
 - **By catalogue id:** binary search `targets` for the key, unpack the block from
   `block_starts`, read the record at the offset.
+- **By ISBN:** `Reader::isbn` normalizes ISBN-10 or ISBN-13, binary searches `isbns` and
+  returns every book target with that ISBN. Indexed are the `isbn13`, `isbn10` and
+  `edition` facts of the book entities of book targets.
 - **By site id:** hash, binary search `refs`, then for each row the lookup above, keeping
   targets whose record holds that site, kind and id.
 
@@ -117,8 +148,8 @@ and `names` only.
 
 ## Building
 
-One pass over the records sorted by target: each target's entities are grouped, their
-`sites` counted, appended to the current block and written to the JSON lines. Blocks are
-compressed and written as they fill; only the two index arrays stay in memory (16 bytes
-per target and per entity) until the end, when the small sections and then the header are
+One pass over the records sorted by target: each target's entities are grouped, matched,
+their `sites` counted and conflicts flagged, then appended to the current block. Blocks are
+compressed and written as they fill; only the index arrays stay in memory (16 bytes
+per target, per entity and per indexed ISBN) until the end, when the small sections and then the header are
 written. Then the file is cut into parts. Each dump is built from scratch.

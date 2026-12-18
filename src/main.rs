@@ -6,6 +6,7 @@ mod fetch;
 mod reader;
 mod schedule;
 mod sites;
+mod verify;
 
 use crawl::Crawler;
 use fetch::Fetcher;

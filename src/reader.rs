@@ -95,8 +95,15 @@ mod tests {
         let output = std::env::temp_dir().join("crawler-benchmark");
         let _ = std::fs::remove_dir_all(&output);
         let started = Instant::now();
-        let directory =
-            write(&output, "crawl-bench", "r1", generated(targets), 256 << 20).unwrap();
+        let directory = write(
+            &output,
+            "crawl-bench",
+            "r1",
+            generated(targets),
+            256 << 20,
+            |_, _| {},
+        )
+        .unwrap();
         println!("build {:?}", started.elapsed());
         for entry in std::fs::read_dir(&directory).unwrap() {
             let entry = entry.unwrap();
