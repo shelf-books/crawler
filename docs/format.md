@@ -12,6 +12,7 @@ current/
   manifest.json
   facts.bin.000         the indexed database, cut into parts
   facts.bin.001
+  suspects.jsonl        entries that look wrong, for review
 ```
 
 There is one dump at a time. It is written to a hidden directory `.dump-<time>/`, then the link
@@ -29,6 +30,7 @@ Every file is at most 256 MiB.
 | `counts` | `targets`, `entities`, `facts`, `isbns` (indexed ISBNs), `shared_isbns` (ISBNs indexed for more than one target, a hint at duplicate works) |
 | `facts_bin` | `size` and `sha256` of the whole `facts.bin`, `parts` its file names in order |
 | `files` | every file with `name`, `size`, `sha256` |
+| `suspects` | per check the number of lines in `suspects.jsonl` |
 | `sites` | per site: `entities`, `facts` (stated facts), `confirmed` (of those, stated by another site too), `conflicts`, `oldest` and `newest` fetch (Unix seconds). `confirmed / facts` and `conflicts / facts` measure how reliable a site is |
 | `completeness` | per target kind: `targets`, `complete` (targets with every expected field) and per expected field the percentage of targets that have it |
 
@@ -36,6 +38,26 @@ Every file is at most 256 MiB.
 what is in them, so `cat facts.bin.* > facts.bin` gives the whole. Each part is a whole
 number of memory pages: a server maps them one behind the other into one reserved range
 and reads the file as one slice, as with `books.bin`.
+
+## suspects.jsonl
+
+UTF-8, one JSON object per line and always the four keys `kind` (`book` or `author`), `id`
+(catalogue number), `check` and `detail` (text for people; its form may change). An entry has
+at most one line per check, except `shared_record`, which has one per shared record. The
+lines of `shared_record` come last; the others are sorted like the targets of `facts.bin`.
+
+```json
+{"kind":"author","id":3,"check":"birth_dates","detail":"1951 isfdb:42 | 1932 goodreads:77"}
+```
+
+| Check | Two records or facts of the entry's own kind |
+| --- | --- |
+| `birth_dates`, `death_dates` | two records have no years less than 2 apart |
+| `died_before_born` | one record's death year is before its birth year |
+| `award_before_publication` | an award 2 or more years before the earliest first publication |
+| `original_title_is_series` | a later part of a series has the series name as original title |
+| `shared_record` | a site's record belongs to several entries of its kind (5 others at most are named) |
+| `broken_text` | a name or title has a replacement character, or an influence is cut off |
 
 ## Data
 
@@ -61,7 +83,7 @@ Facts the dump derives have `sites` 0:
 | Field | Value | Detail |
 | --- | --- | --- |
 | `match` | number of the real entity within the target, `0` for the target itself | how it was matched: `id` (shared id or ISBN, high confidence), `name` (same normalized name, medium), `target` (reached from the target's own links only), `single` (matched nothing) |
-| `conflict` | a field that holds one value (`born`, `died`, `gender`, `first_published`, `original_language`) | the other sites' values that disagree, joined by ` \| `. Nothing is chosen: the reader sees both |
+| `conflict` | a field that holds one value (`born`, `died`, `gender`, `first_published`, `original_language`, `birthplace`, `deathplace`) | the other sites' values that disagree, joined by ` \| `. Nothing is chosen: the reader sees both |
 | `changed` | ISO date when the site's facts for this entity last changed | |
 | `modified` | ISO date of the page's `Last-Modified` header, where the site sends one | |
 

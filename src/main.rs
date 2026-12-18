@@ -8,6 +8,7 @@ mod identity;
 mod reader;
 mod schedule;
 mod sites;
+mod suspects;
 mod verify;
 
 use crawl::Crawler;

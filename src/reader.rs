@@ -102,6 +102,7 @@ mod tests {
             generated(targets),
             256 << 20,
             |_, _| {},
+            |_| Ok(()),
         )
         .unwrap();
         println!("build {:?}", started.elapsed());

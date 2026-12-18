@@ -1,5 +1,6 @@
 use crate::fetch::now;
 use crate::sites::Kind;
+use crate::suspects::{self, Report, Suspect, suspects};
 use crate::verify::{CHANGED, CONFLICT, MODIFIED, derived, expected, verify};
 use facts::{Builder, Counts, VERSION};
 pub use facts::{Fact, Row};
@@ -61,6 +62,7 @@ pub struct Manifest {
     pub counts: Counts,
     pub facts_bin: Whole,
     pub files: Vec<Listed>,
+    pub suspects: BTreeMap<&'static str, u64>,
     pub sites: BTreeMap<String, SiteStats>,
     pub completeness: BTreeMap<String, Completeness>,
 }
@@ -208,6 +210,7 @@ pub fn write(
     rows: impl Iterator<Item = Row>,
     part_bytes: u64,
     mut checked: impl FnMut((Kind, u32), usize),
+    shared: impl FnOnce(&mut dyn FnMut(&Suspect) -> io::Result<()>) -> io::Result<()>,
 ) -> io::Result<PathBuf> {
     let temporary = output.join(format!(".{name}.tmp"));
     let _ = std::fs::remove_dir_all(&temporary);
@@ -215,10 +218,15 @@ pub fn write(
     let file = BufWriter::new(File::create(temporary.join("facts.bin"))?);
     let mut builder = Builder::new(file)?;
     let mut tally = Tally::default();
+    let suspects_path = temporary.join(suspects::FILE);
+    let mut report = Report::new(BufWriter::new(File::create(&suspects_path)?));
     let mut add = |group: &mut Vec<Row>| {
         let missing = verify(group);
         checked(group[0].target, missing.len());
         tally.add(group, &missing);
+        suspects(group)
+            .iter()
+            .try_for_each(|suspect| report.add(suspect))?;
         let added = builder.add(group);
         group.clear();
         added
@@ -236,6 +244,8 @@ pub fn write(
     if !group.is_empty() {
         add(&mut group)?;
     }
+    shared(&mut |suspect| report.add(suspect))?;
+    let suspects = report.finish()?;
     let created = now();
     let meta = format!("format={VERSION}\nrelease={name}\ncatalogue={catalogue}\n");
     let (_, counts) = builder.finish(&(meta + &format!("created={created}\n")))?;
@@ -243,8 +253,9 @@ pub fn write(
     let whole = checksum(&whole_path)?;
     let parts = split(&whole_path, part_bytes)?;
     std::fs::remove_file(&whole_path)?;
-    let files = parts;
+    let mut files = parts;
     let parts = files.iter().map(|part| part.name.clone()).collect();
+    files.push(checksum(&suspects_path)?);
     let manifest = Manifest {
         format: VERSION,
         release: name.into(),
@@ -257,6 +268,7 @@ pub fn write(
             parts,
         },
         files,
+        suspects,
         completeness: tally.completeness(),
         sites: tally.sites,
     };
@@ -363,6 +375,7 @@ pub fn run(database: &str, output: &Path, catalogue: &str) -> io::Result<PathBuf
                 missing.clear();
             }
         },
+        |visit| suspects::shared(&connection, visit),
     );
     save_missing(&mut writer, &missing);
     written
@@ -413,6 +426,10 @@ pub mod tests {
         isfdb.facts.push(fact("date", "1988", ""));
         let mut wikidata = row("wikidata", Kind::Book, "Q99", (Kind::Book, 7));
         wikidata.facts.push(fact("date", "1988", ""));
+        isfdb.facts.push(fact("first_published", "1988", ""));
+        isfdb
+            .facts
+            .push(fact("award", "Lantern Prize", "won 1970 Novel"));
         let mut author = row("isfdb", Kind::Author, "77", (Kind::Book, 7));
         author.facts.push(fact("date", "1988", "born"));
         let mut rows = vec![isfdb, wikidata, author];
@@ -445,6 +462,7 @@ pub mod tests {
             fixtures().into_iter(),
             64 << 10,
             |_, _| {},
+            |_| Ok(()),
         )
         .unwrap();
         let manifest: serde_json::Value = serde_json::from_slice(
@@ -457,6 +475,9 @@ pub mod tests {
         assert_eq!(manifest["sites"]["isfdb"]["confirmed"], 1);
         assert_eq!(manifest["completeness"]["book"]["targets"], 2993);
         assert_eq!(manifest["completeness"]["author"]["fields"]["name"], 100.0);
+        assert_eq!(manifest["suspects"]["award_before_publication"], 1);
+        let suspects = std::fs::read_to_string(directory.join(suspects::FILE)).unwrap();
+        assert_eq!(suspects.lines().count(), 1);
         let parts = manifest["facts_bin"]["parts"].as_array().unwrap();
         assert!(parts.len() > 1);
         for file in manifest["files"].as_array().unwrap() {
@@ -508,7 +529,16 @@ pub mod tests {
         for _ in 0..3 {
             let rows = fixtures().into_iter();
             written.push(
-                write(&output, "crawl", "r1", rows, PART_BYTES, |_, _| {}).unwrap(),
+                write(
+                    &output,
+                    "crawl",
+                    "r1",
+                    rows,
+                    PART_BYTES,
+                    |_, _| {},
+                    |_| Ok(()),
+                )
+                .unwrap(),
             );
         }
         let mut dumps: Vec<_> = std::fs::read_dir(&output)
@@ -539,7 +569,8 @@ pub mod tests {
                 "r1",
                 rows.into_iter(),
                 PART_BYTES,
-                |_, _| {}
+                |_, _| {},
+                |_| Ok(())
             )
             .is_err()
         );
