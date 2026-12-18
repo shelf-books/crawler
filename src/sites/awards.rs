@@ -515,6 +515,7 @@ mod tests {
             name: name.into(),
             names: Vec::new(),
             author: author.into(),
+            authors: Vec::new(),
             born: 0,
             language: "en".into(),
             links: links.iter().map(|link| link.to_string()).collect(),

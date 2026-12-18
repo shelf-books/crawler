@@ -362,6 +362,7 @@ mod tests {
             name: "The Glass Orchard".into(),
             names: Vec::new(),
             author: "Mira Holloway".into(),
+            authors: Vec::new(),
             born: 0,
             language: "en".into(),
             links: vec!["isbn:9780306406157".into()],

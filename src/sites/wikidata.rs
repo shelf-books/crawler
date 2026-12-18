@@ -140,9 +140,13 @@ impl Site for Wikidata {
     }
 
     fn urls(&self, target: &Target) -> Vec<String> {
+        let role = match target.kind {
+            Kind::Author => "#author",
+            _ => "",
+        };
         let own = target
             .link_ids("wikidata")
-            .map(|item| format!("{ROOT}/{item}"));
+            .map(|item| format!("{ROOT}/{item}{role}"));
         let roles = ROLES.iter().flat_map(|(_, prefix)| {
             let role = prefix.trim_start_matches("wikidata-");
             let items = target
@@ -260,8 +264,11 @@ fn kind(statements: &[Statement], role: &str) -> Kind {
     if classes.iter().any(|class| SERIES_CLASSES.contains(class)) {
         return Kind::Series;
     }
+    let written = statements
+        .iter()
+        .any(|statement| statement.main.property == "P50");
     match role {
-        "author" => Kind::Author,
+        "author" if !written => Kind::Author,
         "series" => Kind::Series,
         _ => Kind::Book,
     }
@@ -538,6 +545,9 @@ mod tests {
         let page = Wikidata.parse(&url, &html);
         assert_eq!(page.entities[0].kind, Kind::Series);
         assert_eq!(page.entities[0].url, format!("{ROOT}/Q900003"));
+        let book = Wikidata.parse(&format!("{ROOT}/Q900005#author"), &html);
+        assert_eq!(book.entities[0].kind, Kind::Book);
+        let html = group("P31", r#"<a href="/wiki/Q900009">shared name</a>"#, "");
         let pseudonym = Wikidata.parse(&format!("{ROOT}/Q900005#author"), &html);
         assert_eq!(pseudonym.entities[0].kind, Kind::Author);
         let plain = Wikidata.parse(&format!("{ROOT}/Q900001"), &html);
@@ -566,6 +576,7 @@ mod tests {
             name: String::new(),
             names: Vec::new(),
             author: String::new(),
+            authors: Vec::new(),
             born: 0,
             language: "en".into(),
             links: (0..12)

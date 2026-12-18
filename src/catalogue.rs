@@ -8,7 +8,7 @@ use std::path::Path;
 
 const RELEASE_EVERY: usize = 10_000;
 const ISBN_LINKS: usize = 3;
-const NAMES: usize = 16;
+const NAMES: usize = 32;
 
 #[derive(Deserialize)]
 struct Index {
@@ -170,6 +170,8 @@ pub fn each_target(
         let code = languages.get(rows[row as usize].language as usize);
         code.cloned().unwrap_or_default()
     };
+    let people_records = Records::new(&database, "people");
+    let mut records = people_records.reader();
     let details = Records::new(&database, "details");
     let mut details = details.reader();
     let titles = |edition: &Best| {
@@ -184,7 +186,19 @@ pub fn each_target(
         release_now(&database, count);
         let best = work[0];
         let card = read_card(cards, rows[best.row as usize].card);
-        let first = card.credits.first();
+        let person = card.credits.first().and_then(|&credit| {
+            Person::decode(&records(credit_authors[credit as usize] as usize))
+        });
+        let credited = |edition: &Best| {
+            let credits = read_card(cards, rows[edition.row as usize].card).credits;
+            credits.into_iter().map(credit_name).collect::<Vec<_>>()
+        };
+        let firsts = work
+            .iter()
+            .filter_map(|edition| credited(edition).into_iter().next());
+        let (author, _) = most_common(firsts);
+        let person_names = person.unwrap_or_default().names.into_iter();
+        let everyone = work.iter().flat_map(credited).chain(person_names);
         let found = work.iter().map(|edition| details(edition.row as usize));
         let found: Vec<Details> =
             found.map(|record| Details::unpacked(&record)).collect();
@@ -195,15 +209,14 @@ pub fn each_target(
             id: best.id,
             names,
             name,
-            author: first.map(|&credit| credit_name(credit)).unwrap_or_default(),
+            authors: common(everyone, &author),
+            author,
             born: 0,
             language: language(best.row),
             links: links.into_iter().chain(isbn_links(&found[0])).collect(),
         };
         visit(&book, i64::from(best.rank));
     }
-    let records = Records::new(&database, "people");
-    let mut records = records.reader();
     people.sort_unstable_by_key(|best| (best.id, best.rank, best.row));
     for (count, credits) in people
         .chunk_by(|left, right| left.id == right.id)
@@ -222,6 +235,7 @@ pub fn each_target(
             names,
             name,
             author: String::new(),
+            authors: Vec::new(),
             born: authors[row].born,
             language: language(best.row),
             links: person.identifiers,

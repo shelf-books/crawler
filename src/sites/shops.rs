@@ -138,6 +138,7 @@ mod tests {
             name: "The Glass Orchard".into(),
             names: Vec::new(),
             author: "Mira Holloway".into(),
+            authors: Vec::new(),
             born: 0,
             language: language.into(),
             links: links.iter().map(|link| link.to_string()).collect(),

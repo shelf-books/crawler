@@ -6,7 +6,12 @@ const TITLES: [&str; 4] = [TITLE, ALT_TITLE, ORIGINAL_TITLE, WIKIPEDIA];
 const NAMES: [&str; 5] = [NAME, ALT_NAME, ORIGINAL_NAME, LEGAL_NAME, WIKIPEDIA];
 const SAME_TITLE: f64 = 0.8;
 const SAME_WORD: f64 = 0.5;
-const SUBTITLE: [char; 5] = [':', ';', '(', '[', '/'];
+const BIRTH_SLACK: u32 = 1;
+const LONE_BIRTH_SLACK: u32 = 5;
+const BRACKETS: [char; 2] = ['(', '['];
+const NEXT_WORK: [char; 2] = [';', '/'];
+const SUBTITLES: [&str; 3] = [": ", ". ", " - "];
+const JOINED: [&str; 3] = ["and", "und", "with"];
 
 pub fn fits(target: &Target, page: &Page) -> bool {
     let Some(subject) = page.entities.first() else {
@@ -17,7 +22,7 @@ pub fn fits(target: &Target, page: &Page) -> bool {
         (Kind::Author, _) => false,
         (Kind::Book, Kind::Book) => same_book(target, subject),
         (Kind::Book, Kind::Author) => {
-            any_match(&[&target.author], subject, &NAMES, person)
+            any_match(&authors(target), subject, &NAMES, credit)
         }
         _ => true,
     }
@@ -26,12 +31,17 @@ pub fn fits(target: &Target, page: &Page) -> bool {
 fn same_book(target: &Target, book: &Entity) -> bool {
     let titles = known(target);
     any_match(&titles, book, &TITLES, title)
-        && any_match(&[&target.author], book, &[AUTHOR], person)
+        && any_match(&authors(target), book, &[AUTHOR], credit)
 }
 
 fn same_person(target: &Target, author: &Entity) -> bool {
     let names = known(target);
-    any_match(&names, author, &NAMES, person) && born_agrees(target.born, author)
+    any_match(&names, author, &NAMES, person) && born_agrees(target, author)
+}
+
+fn authors(target: &Target) -> Vec<&str> {
+    let others = target.authors.iter().map(String::as_str);
+    [target.author.as_str()].into_iter().chain(others).collect()
 }
 
 fn known(target: &Target) -> Vec<&str> {
@@ -63,9 +73,14 @@ fn values<'a>(entity: &'a Entity, fields: &[&str]) -> impl Iterator<Item = &'a s
     wanted.map(|fact| fact.value.as_str())
 }
 
-fn born_agrees(born: u32, author: &Entity) -> bool {
+fn born_agrees(target: &Target, author: &Entity) -> bool {
+    let slack = match target.link_ids("wikidata").count() {
+        1 => LONE_BIRTH_SLACK,
+        _ => BIRTH_SLACK,
+    };
     let years: Vec<u32> = values(author, &[BORN]).filter_map(year).collect();
-    born == 0 || years.is_empty() || years.iter().any(|year| year.abs_diff(born) <= 1)
+    let close = |year: &u32| year.abs_diff(target.born) <= slack;
+    target.born == 0 || years.is_empty() || years.iter().any(close)
 }
 
 fn year(date: &str) -> Option<u32> {
@@ -81,42 +96,77 @@ fn latin(text: &str) -> String {
 }
 
 fn title(left: &str, right: &str) -> bool {
-    let main = |text: &str| {
-        let latin = latin(text);
-        normal(latin.split(SUBTITLE).next().unwrap_or_default())
+    let (left, right) = (title_parts(left), title_parts(right));
+    let within = |whole: &[String], parts: &[String]| {
+        parts.iter().any(|part| same_title(&whole[0], part))
     };
-    let (left, right) = (main(left), main(right));
-    let digits = |text: &str| {
-        text.chars()
-            .filter(char::is_ascii_digit)
-            .collect::<String>()
-    };
-    if left.is_empty() || digits(&left) != digits(&right) {
+    within(&left, &right) || within(&right, &left)
+}
+
+fn title_parts(text: &str) -> Vec<String> {
+    let latin = latin(text);
+    let plain = latin.split(BRACKETS).next().unwrap_or_default();
+    let main = plain.split(NEXT_WORK).next().unwrap_or_default();
+    let mut parts = vec![main];
+    for subtitle in SUBTITLES {
+        parts.extend(main.split(subtitle));
+    }
+    parts.into_iter().map(normal).collect()
+}
+
+fn same_title(left: &str, right: &str) -> bool {
+    let digits =
+        |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
+    if left.is_empty() || digits(left) != digits(right) {
         return false;
     }
-    left == right || similarity(&left, &right) >= SAME_TITLE
+    left == right || similarity(left, right) >= SAME_TITLE
 }
 
 fn person(left: &str, right: &str) -> bool {
-    let words = |text: &str| -> Vec<String> {
-        let latin = latin(text);
-        let words = latin.split(|character: char| !character.is_alphanumeric());
-        words
-            .filter(|word| !word.is_empty())
-            .map(String::from)
-            .collect()
+    let alone = |left: &[String], right: &[String]| {
+        let joined = |word: &String| JOINED.contains(&word.as_str());
+        let extra = left.len().abs_diff(right.len());
+        extra == 0 || extra == 1 && !left.iter().chain(right).any(joined)
     };
-    let (left, right) = (words(left), words(right));
-    let (short, long) = match left.len() <= right.len() {
-        true => (left, right),
-        false => (right, left),
+    let others = spellings(right);
+    let mut names = spellings(left).into_iter();
+    names.any(|name| {
+        let mut others = others.iter();
+        others.any(|other| alone(&name, other) && same_name(&name, other))
+    })
+}
+
+fn credit(left: &str, right: &str) -> bool {
+    same_name(&words(left), &words(right))
+}
+
+fn spellings(text: &str) -> Vec<Vec<String>> {
+    let parts = text.split(['(', ')']);
+    parts.chain([text]).map(words).collect()
+}
+
+fn same_name(left: &[String], right: &[String]) -> bool {
+    let (short, mut long) = match left.len() <= right.len() {
+        true => (left, right.to_vec()),
+        false => (right, left.to_vec()),
     };
     if short.is_empty() || short.len() < long.len().min(2) {
         return false;
     }
-    short
-        .iter()
-        .all(|word| long.iter().any(|other| same_word(word, other)))
+    short.iter().all(|word| {
+        let found = long.iter().position(|other| same_word(word, other));
+        found.map(|place| long.remove(place)).is_some()
+    })
+}
+
+fn words(text: &str) -> Vec<String> {
+    let latin = latin(text).replace('&', " and ");
+    let words = latin.split(|character: char| !character.is_alphanumeric());
+    let words = words.filter(|word| !word.is_empty());
+    let mut words: Vec<String> = words.map(String::from).collect();
+    words.sort_by_key(|word| std::cmp::Reverse(word.len()));
+    words
 }
 
 fn same_word(left: &str, right: &str) -> bool {
@@ -159,6 +209,7 @@ mod tests {
             name: name.into(),
             names: names.iter().map(|name| name.to_string()).collect(),
             author: author.into(),
+            authors: Vec::new(),
             born,
             language: "en".into(),
             links: Vec::new(),
@@ -232,5 +283,56 @@ mod tests {
         assert!(!fits(&author, &page(Kind::Author, &co_author)));
         let translated = [("name", "Мартин Холлоуэй"), ("original_name", "Ola Brenn")];
         assert!(fits(&author, &page(Kind::Author, &translated)));
+    }
+
+    #[test]
+    fn accepts_the_author_under_any_credited_spelling() {
+        let mut book = target(Kind::Book, "Glass", &[], "Mārtiņš Holovejs", 0);
+        let shown = [("title", "Glass (novel)"), ("author", "Edda Quill")];
+        assert!(!fits(&book, &page(Kind::Book, &shown)));
+        book.authors = vec!["Martin Holloway".into(), "Edda Quill".into()];
+        assert!(fits(&book, &page(Kind::Book, &shown)));
+        assert!(fits(&book, &page(Kind::Author, &[("name", "Edda Quill")])));
+        let titled = [("title", "Glass"), ("author", "Prof. Dr. Edda Maria Quill")];
+        assert!(fits(&book, &page(Kind::Book, &titled)));
+    }
+
+    #[test]
+    fn finds_a_title_behind_its_series_but_not_a_sibling() {
+        let book = target(Kind::Book, "The Salt Road", &[], "", 0);
+        for title in [
+            "Diary of a Lamplighter: The Salt Road",
+            "The Salt Road. Case 1",
+        ] {
+            assert!(fits(&book, &page(Kind::Book, &[("title", title)])));
+        }
+        let book = target(Kind::Book, "Lamplighter Diary: The Salt Road", &[], "", 0);
+        let sibling = [("title", "Lamplighter Diary: The Tin Boat")];
+        assert!(!fits(&book, &page(Kind::Book, &sibling)));
+    }
+
+    #[test]
+    fn allows_a_wider_birth_year_only_for_a_single_link() {
+        let mut author = target(Kind::Author, "Mira Holloway", &[], "", 1950);
+        author.links = vec!["wikidata:Q900001".into()];
+        let near = page(Kind::Author, &[("name", "Mira Holloway"), ("born", "1954")]);
+        assert!(fits(&author, &near));
+        author.links.push("wikidata:Q900002".into());
+        assert!(!fits(&author, &near));
+    }
+
+    #[test]
+    fn ignores_relatives_and_co_authors_inside_a_combined_name() {
+        let names = [
+            "M. Holloway",
+            "Mira Holloway and Ola Brenn",
+            "Holloway Mira Brenn Ola",
+        ];
+        let author = target(Kind::Author, "Mira Holloway", &names, "", 0);
+        for other in ["Ola Brenn", "Tobias Holloway"] {
+            assert!(!fits(&author, &page(Kind::Author, &[("name", other)])));
+        }
+        let both = [("name", "穆拉 (Holloway Mira)")];
+        assert!(fits(&author, &page(Kind::Author, &both)));
     }
 }

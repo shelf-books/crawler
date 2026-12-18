@@ -42,6 +42,8 @@ pub struct Target {
     pub names: Vec<String>,
     pub author: String,
     #[serde(default)]
+    pub authors: Vec<String>,
+    #[serde(default)]
     pub born: u32,
     pub language: String,
     pub links: Vec<String>,
@@ -286,6 +288,7 @@ mod tests {
             name: "The Glass Orchard".into(),
             names: Vec::new(),
             author: "Mira Holloway".into(),
+            authors: Vec::new(),
             born: 0,
             language: "en".into(),
             links: vec!["wikidata:Q900001".into(), "isfdb-title:4242".into()],

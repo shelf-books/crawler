@@ -312,6 +312,7 @@ mod tests {
             name: name.into(),
             names: Vec::new(),
             author: "Mira Holloway".into(),
+            authors: Vec::new(),
             born: 0,
             language: "en".into(),
             links: Vec::new(),
