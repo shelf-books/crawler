@@ -33,6 +33,7 @@ sites for the [Shelf](https://shlf.bid) catalogue, and publishes them as static 
 | ISFDB | title and author pages | title, date, type and length, language, authors, editors, series and number, tags with counts, user rating and votes, variant of, translations, awards with year and category, publications (count, ISBNs, publishers, formats), web pages; legal name, birth, death, language, alternate names, tags, web pages |
 | FantLab | work and author API | Russian, original and other titles, original language, year, type, rating, votes and reviews, editions count, cover, authors, genres, setting, period, audience and tags with votes, awards with year and category, translations and translators, ISBNs and publishers of editions, cycles; names, birth, death, country, gender, image, pseudonyms, sites, works and editions count |
 | Goodreads series | series pages | title, number of works, parts with position and Goodreads id, authors |
+| Goodreads editions | work editions pages (`/work/editions/<work>?per_page=100`, allowed by robots.txt), from the `goodreads-work` id of Wikidata or of a Goodreads book page | up to 100 editions per work: ISBN, language, date, publisher, format, pages, title; the first edition's book page follows |
 | ISFDB series | series pages | title, parent series, tags, parts with id, position and year |
 | SFADB | author pages | every award win and nomination with work and year |
 | SFE | author entries | name, tags, birth and death years, nationality, birthplace |
@@ -55,8 +56,10 @@ sites for the [Shelf](https://shlf.bid) catalogue, and publishes them as static 
 | Lubimyczytać | book and author pages | Polish title, authors, cover, rating and votes, publisher, category, format, date, pages, language, ISBN, original title, translator; name, occupation, birth, death, photo |
 
 Site ids come from Wikidata: its page of a work or author adds links such as
-`babelio-book:<id>` for the external ids above, `wikidata:<item>` for the series a work
-belongs to (whose page then gives the series ids), and `award:<label>` or
+`babelio-book:<id>` for the external ids above, `wikidata-author:<item>`,
+`wikidata-series:<item>` and `wikidata-edition:<item>` (at most ten) for the authors, series
+and editions of a work (the role decides the kind of an item whose class does not, such as a
+trilogy or a pseudonym; an edition item gives only `edition`, ISBN and link facts), and `award:<label>` or
 `nomination:<label>` for awards. Award lists are fetched only for works (or, for the
 Nobel Prize, authors) whose Wikidata item names that award, plus the BBC Big Read for
 English works with a Wikidata item. The list page is cached once; the target's title and
@@ -76,6 +79,13 @@ Not crawled:
 | Booker Prizes | pages do not load, and there are no Wikidata ids for works |
 | Kitapyurdu, Bookmeter | pages load, but there are no Wikidata ids and search needs JavaScript |
 | Wikisource | holds texts, not facts; its Wikidata links already reach the crawler as Wikidata |
+
+Book targets carry up to three ISBNs of their catalogue edition as `isbn:<13 digits>`. A book
+target without a Wikidata or Goodreads id is looked up at `goodreads.com/book/isbn/<isbn>`.
+
+Every book page of Goodreads, ISFDB (publications), FantLab (editions) and Wikidata (edition
+items) also gives `edition` facts, one per edition (see [docs/format.md](docs/format.md)),
+which feed the ISBN index of the dump.
 
 StoryGraph author pages answer with 403 even to the browser; book pages work. Hardcover has no
 Wikidata ids: the URL is guessed from the title (English works) or the author's name, as on
@@ -111,6 +121,7 @@ optional `detail`:
 | `gender` | `male`, `female` or the site's label | |
 | `cover`, `image`, `website` | URL | |
 | `link` | `<site>:<id>` of the same entity elsewhere | |
+| `edition` | ISBN-13, or the site's edition id | `language\|published\|publisher\|format\|pages\|title` |
 
 Other fields (`publisher`, `format`, `form`, `subject`, `follows`, `followed_by`,
 `based_on`, `work`, `country`, `nationality`, `birthplace`, `deathplace`, `occupation`,
@@ -120,9 +131,12 @@ carry the English label as value and the item id (`Q…`) as detail.
 Links found on a page are followed in the next round: Wikidata gives `goodreads-book`,
 `goodreads-author`, `isfdb-title`, `isfdb-author`, `fantlab-work`, `fantlab-author` and
 the items of authors and series (`wikidata:Q…`); book pages of Goodreads, ISFDB and
-FantLab give their authors. Ids of sites that are not crawled (`openlibrary`, `viaf`,
-`isni`, `loc`, `gnd`, `bnf`, `librarything-work`, `librarything-author`, `oclc-work`,
-`goodreads-work`, `goodreads-series`, `isfdb-series`) are kept as `link` facts.
+FantLab give their authors. Ids of sites that are not crawled are kept as `link` facts:
+`openlibrary`, `viaf`, `isni`, `loc`, `gnd`, `bnf`, `librarything-work`,
+`librarything-author`, `oclc-work`, `oclc`, `idref`, `selibr`, `bne`, `nta`, `bibsys`, `sbn`,
+`nla`, `ndl`, `nkc`, `nlp`, `ptbnp`, `nlg`, `j9u`, `worldcat-entity`, `lccn`,
+`google-books`, `asin`, `gutenberg-author`, `gutenberg-ebook`, `britannica`, `freebase`,
+`google-kg`, as well as `goodreads-series` and `isfdb-series`.
 
 Adding a site means one file in `src/sites/` implementing `Site`:
 

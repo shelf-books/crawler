@@ -1,6 +1,7 @@
 use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, first_text, language_code, last_segment};
 use super::{select, text};
+use facts::{Edition, isbn13};
 use scraper::{ElementRef, Html};
 use serde_json::Value;
 
@@ -25,7 +26,13 @@ impl Site for Goodreads {
         let books = books.map(|id| format!("{ROOT}/book/show/{id}"));
         let authors = target.link_ids("goodreads-author");
         let authors = authors.map(|id| format!("{ROOT}/author/show/{id}"));
-        books.chain(authors).collect()
+        let known = ["goodreads-book", "wikidata"];
+        let unknown = known
+            .iter()
+            .all(|prefix| target.link_ids(prefix).next().is_none());
+        let isbn = target.link_ids("isbn").next().filter(|_| unknown);
+        let isbn = isbn.map(|isbn| format!("{ROOT}/book/isbn/{isbn}"));
+        books.chain(authors).chain(isbn).collect()
     }
 
     fn parse(&self, url: &str, body: &str) -> Page {
@@ -39,8 +46,13 @@ impl Site for Goodreads {
         let entities = book(document.root_element());
         let authors = entities.iter().filter(|entity| entity.kind == Kind::Author);
         let links = authors.map(|author| format!("goodreads-author:{}", author.id));
+        let books = entities.iter().filter(|entity| entity.kind == Kind::Book);
+        let works = books
+            .flat_map(|book| &book.facts)
+            .filter(|fact| fact.field == WORK);
+        let works = works.map(|work| format!("goodreads-work:{}", work.value));
         Page {
-            links: links.collect(),
+            links: links.chain(works).collect(),
             entities,
         }
     }
@@ -91,6 +103,20 @@ fn edition(entry: &Value, work: &Value, state: &Value) -> Vec<Entity> {
             &last_segment(&value_text(&genre["webUrl"])),
         );
     }
+    let isbn = [&details["isbn13"], &details["isbn"]].map(value_text);
+    let edition = Edition {
+        id: isbn
+            .iter()
+            .find_map(|isbn| isbn13(isbn))
+            .unwrap_or_else(|| id.clone()),
+        language: language.into(),
+        published: time(&details["publicationTime"]),
+        publisher: value_text(&details["publisher"]),
+        format: value_text(&details["format"]),
+        pages: value_text(&details["numPages"]),
+        title: value_text(&entry["titleComplete"]),
+    };
+    book.add(EDITION, &edition.id, &edition.detail());
     add_work(&mut book, work);
     let mut entities = contributors(&mut book, entry, state);
     entities.extend(series(&mut book, entry, state));
@@ -266,7 +292,7 @@ mod tests {
             "Book:b1": {"legacyId": 77, "webUrl": "https://example.org/book/show/77",
                 "titleComplete": "The Glass Orchard (Orchards, #1)",
                 "imageUrl": "https://example.org/cover/77.jpg",
-                "details": {"numPages": 320, "isbn13": "9780000000001",
+                "details": {"numPages": 320, "isbn13": "9780000000002",
                     "language": {"name": "English"}, "publicationTime": 1029394800000},
                 "primaryContributorEdge": {"node": {"__ref": "Contributor:c1"},
                     "role": "Author"},
@@ -297,7 +323,25 @@ mod tests {
         let kinds: Vec<Kind> = page.entities.iter().map(|entity| entity.kind).collect();
         assert_eq!(kinds, [Kind::Book, Kind::Author, Kind::Series]);
         assert!(page.entities[1].has("works_count", "12", ""));
-        assert_eq!(page.links, ["goodreads-author:5"]);
+        assert_eq!(page.links, ["goodreads-author:5", "goodreads-work:31"]);
+        let detail = "en|2002-08-15|||320|The Glass Orchard (Orchards, #1)";
+        assert!(book.has("edition", "9780000000002", detail));
+    }
+
+    #[test]
+    fn looks_up_targets_without_other_ids_by_isbn() {
+        let mut target = Target {
+            kind: Kind::Book,
+            id: 1,
+            name: "The Glass Orchard".into(),
+            author: "Mira Holloway".into(),
+            language: "en".into(),
+            links: vec!["isbn:9780306406157".into()],
+        };
+        let isbn = format!("{ROOT}/book/isbn/9780306406157");
+        assert_eq!(Goodreads.urls(&target), [isbn]);
+        target.links.push("wikidata:Q900001".into());
+        assert!(Goodreads.urls(&target).is_empty());
     }
 
     #[test]

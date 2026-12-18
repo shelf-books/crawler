@@ -1,12 +1,14 @@
 use super::fields::*;
-use super::{Entity, Kind, Page, Site, Target, last_segment, select, text};
+use super::{Entity, Fact, Kind, Page, Site, Target, language_code, last_segment};
+use super::{select, text};
+use facts::{Edition, isbn13};
 use scraper::{ElementRef, Html};
 
 pub struct Wikidata;
 
 const ROOT: &str = "https://www.wikidata.org/wiki";
 
-const LINKS: [(&str, &str); 18] = [
+const LINKS: [(&str, &str); 41] = [
     ("P2969", "goodreads-book"),
     ("P2963", "goodreads-author"),
     ("P8383", "goodreads-work"),
@@ -25,6 +27,29 @@ const LINKS: [(&str, &str); 18] = [
     ("P227", "gnd"),
     ("P268", "bnf"),
     ("P5331", "oclc-work"),
+    ("P243", "oclc"),
+    ("P269", "idref"),
+    ("P906", "selibr"),
+    ("P950", "bne"),
+    ("P1006", "nta"),
+    ("P1015", "bibsys"),
+    ("P396", "sbn"),
+    ("P409", "nla"),
+    ("P349", "ndl"),
+    ("P691", "nkc"),
+    ("P7293", "nlp"),
+    ("P1005", "ptbnp"),
+    ("P3348", "nlg"),
+    ("P8189", "j9u"),
+    ("P10832", "worldcat-entity"),
+    ("P1144", "lccn"),
+    ("P675", "google-books"),
+    ("P5749", "asin"),
+    ("P1938", "gutenberg-author"),
+    ("P2034", "gutenberg-ebook"),
+    ("P1417", "britannica"),
+    ("P646", "freebase"),
+    ("P2671", "google-kg"),
 ];
 
 const FIELDS: [(&str, &str); 47] = [
@@ -79,7 +104,13 @@ const FIELDS: [(&str, &str); 47] = [
 
 const SERIES_CLASSES: [&str; 4] = ["Q277759", "Q1667921", "Q7725310", "Q13593966"];
 
-const FOLLOWED: [&str; 2] = ["P50", "P179"];
+const ROLES: [(&str, &str); 3] = [
+    ("P50", "wikidata-author"),
+    ("P179", "wikidata-series"),
+    ("P747", "wikidata-edition"),
+];
+
+const EDITIONS: usize = 10;
 
 struct Snak {
     property: String,
@@ -109,17 +140,33 @@ impl Site for Wikidata {
     }
 
     fn urls(&self, target: &Target) -> Vec<String> {
-        let items = target.link_ids("wikidata");
-        let items = items.filter(|item| item.starts_with('Q'));
-        items.map(|item| format!("{ROOT}/{item}")).collect()
+        let own = target
+            .link_ids("wikidata")
+            .map(|item| format!("{ROOT}/{item}"));
+        let roles = ROLES.iter().flat_map(|(_, prefix)| {
+            let role = prefix.trim_start_matches("wikidata-");
+            let items = target
+                .link_ids(prefix)
+                .map(move |item| format!("{ROOT}/{item}#{role}"));
+            let limit = if role == "edition" {
+                EDITIONS
+            } else {
+                usize::MAX
+            };
+            items.take(limit)
+        });
+        let urls = own.chain(roles);
+        urls.filter(|url| url[ROOT.len() + 1..].starts_with('Q'))
+            .collect()
     }
 
     fn parse(&self, url: &str, body: &str) -> Page {
+        let (address, role) = url.split_once('#').unwrap_or((url, ""));
         let document = Html::parse_document(body);
         let root = document.root_element();
-        let mut entity = Entity::new(Kind::Book, &last_segment(url), url);
+        let mut entity = Entity::new(Kind::Book, &last_segment(address), address);
         let statements = statements(root);
-        entity.kind = kind(&statements);
+        entity.kind = kind(&statements, role);
         terms(root, &mut entity);
         for link in select(root, ".wikibase-sitelinkview-page a[hreflang]") {
             let language = link.value().attr("hreflang").unwrap_or_default();
@@ -142,8 +189,11 @@ impl Site for Wikidata {
         entity
             .facts
             .retain(|fact| fact.field != EDITIONS_COUNT || fact.value != "0");
-        for link in &links {
+        for link in links.iter().filter(|link| !link.starts_with("wikidata-")) {
             entity.add(LINK, link, "");
+        }
+        if role == "edition" {
+            entity.facts = edition_facts(&entity);
         }
         Page {
             entities: vec![entity],
@@ -152,7 +202,35 @@ impl Site for Wikidata {
     }
 }
 
-fn kind(statements: &[Statement]) -> Kind {
+fn edition_facts(entity: &Entity) -> Vec<Fact> {
+    let first = |field: &str| {
+        let found = entity.facts.iter().find(|fact| fact.field == field);
+        found.map(|fact| fact.value.clone()).unwrap_or_default()
+    };
+    let isbn = [ISBN13, ISBN10]
+        .iter()
+        .find_map(|field| isbn13(&first(field)));
+    let edition = Edition {
+        id: isbn.unwrap_or_else(|| entity.id.clone()),
+        language: language_code(&first(LANGUAGE)).into(),
+        published: first(PUBLISHED),
+        publisher: first(PUBLISHER),
+        format: first(FORMAT),
+        pages: first(PAGES),
+        title: first(TITLE),
+    };
+    let mut edition_only = Entity::new(Kind::Book, &entity.id, &entity.url);
+    edition_only.add(EDITION, &edition.id, &edition.detail());
+    let kept = [ISBN13, ISBN10, LINK];
+    let kept = entity
+        .facts
+        .iter()
+        .filter(|fact| kept.contains(&fact.field.as_str()));
+    edition_only.facts.extend(kept.cloned());
+    edition_only.facts
+}
+
+fn kind(statements: &[Statement], role: &str) -> Kind {
     let classes = statements
         .iter()
         .filter(|statement| statement.main.property == "P31");
@@ -165,7 +243,11 @@ fn kind(statements: &[Statement]) -> Kind {
     if classes.iter().any(|class| SERIES_CLASSES.contains(class)) {
         return Kind::Series;
     }
-    Kind::Book
+    match role {
+        "author" => Kind::Author,
+        "series" => Kind::Series,
+        _ => Kind::Book,
+    }
 }
 
 fn terms(root: ElementRef, entity: &mut Entity) {
@@ -192,8 +274,11 @@ fn terms(root: ElementRef, entity: &mut Entity) {
 
 fn link(statement: &Statement) -> Option<String> {
     let snak = &statement.main;
-    if FOLLOWED.contains(&snak.property.as_str()) && !snak.item.is_empty() {
-        return Some(format!("wikidata:{}", snak.item));
+    let role = ROLES
+        .iter()
+        .find(|(property, _)| *property == snak.property);
+    if let Some((_, prefix)) = role.filter(|_| !snak.item.is_empty()) {
+        return Some(format!("{prefix}:{}", snak.item));
     }
     let mut known = LINKS.iter().chain(&super::IDS);
     let (_, prefix) = known.find(|(known, _)| *known == snak.property)?;
@@ -214,6 +299,10 @@ fn add(entity: &mut Entity, statement: &Statement, edition: bool) {
         "P2635" if entity.kind != Kind::Series => {}
         "P1104" | "P2635" => entity.add(field(&snak.property), &number(&snak.value), ""),
         "P21" => entity.add(GENDER, &snak.value.to_lowercase(), ""),
+        "P212" | "P957" => {
+            let (field, digits) = isbn(&snak.value);
+            entity.add(field, &digits, "");
+        }
         "P18" => entity.add(image_field(entity.kind), &commons(&snak.value), ""),
         "P166" | "P1411" => {
             let year = date(&statement.qualifier("P585"));
@@ -409,12 +498,62 @@ mod tests {
         assert_eq!(
             page.links,
             [
-                "wikidata:Q900002",
-                "wikidata:Q900003",
+                "wikidata-author:Q900002",
+                "wikidata-series:Q900003",
                 "award:Lantern Prize",
                 "goodreads-book:5150"
             ]
         );
+        assert!(book.has("link", "goodreads-book:5150", ""));
+        assert!(
+            !book
+                .facts
+                .iter()
+                .any(|fact| fact.value.starts_with("wikidata"))
+        );
+    }
+
+    #[test]
+    fn takes_the_kind_from_the_link_that_led_to_an_unclassified_item() {
+        let html = group("P31", r#"<a href="/wiki/Q900009">trilogy</a>"#, "")
+            + &group("P50", r#"<a href="/wiki/Q900002">Mira Holloway</a>"#, "");
+        let url = format!("{ROOT}/Q900003#series");
+        let page = Wikidata.parse(&url, &html);
+        assert_eq!(page.entities[0].kind, Kind::Series);
+        assert_eq!(page.entities[0].url, format!("{ROOT}/Q900003"));
+        let pseudonym = Wikidata.parse(&format!("{ROOT}/Q900005#author"), &html);
+        assert_eq!(pseudonym.entities[0].kind, Kind::Author);
+        let plain = Wikidata.parse(&format!("{ROOT}/Q900001"), &html);
+        assert_eq!(plain.entities[0].kind, Kind::Book);
+    }
+
+    #[test]
+    fn keeps_only_edition_facts_of_edition_items() {
+        let html = group(
+            "P629",
+            r#"<a href="/wiki/Q900001">The Glass Orchard</a>"#,
+            "",
+        ) + &group("P212", "978-0-306-40615-7", "")
+            + &group("P407", r#"<a href="/wiki/Q1860">English</a>"#, "")
+            + &group("P577", "1990", "")
+            + &group("P123", r#"<a href="/wiki/Q900007">Northmark House</a>"#, "")
+            + &group("P136", r#"<a href="/wiki/Q900008">fantasy</a>"#, "");
+        let page = Wikidata.parse(&format!("{ROOT}/Q900006#edition"), &html);
+        let edition = &page.entities[0];
+        assert!(edition.has("edition", "9780306406157", "en|1990|Northmark House"));
+        assert!(edition.has("isbn13", "9780306406157", ""));
+        assert!(!edition.facts.iter().any(|fact| fact.field == "genre"));
+        let target = Target {
+            kind: Kind::Book,
+            id: 1,
+            name: String::new(),
+            author: String::new(),
+            language: "en".into(),
+            links: (0..12)
+                .map(|number| format!("wikidata-edition:Q{number}"))
+                .collect(),
+        };
+        assert_eq!(Wikidata.urls(&target).len(), EDITIONS);
     }
 
     #[test]

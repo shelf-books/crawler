@@ -9,6 +9,7 @@ mod fancyclopedia;
 mod fantlab;
 pub mod fields;
 mod goodreads;
+mod goodreads_editions;
 mod goodreads_series;
 mod hardcover;
 mod isfdb;
@@ -114,6 +115,7 @@ pub fn all() -> Vec<Box<dyn Site>> {
         Box::new(isfdb::Isfdb),
         Box::new(fantlab::Fantlab),
         Box::new(goodreads_series::GoodreadsSeries),
+        Box::new(goodreads_editions::GoodreadsEditions),
         Box::new(isfdb_series::IsfdbSeries),
         Box::new(sfadb::Sfadb),
         Box::new(sfe::Sfe),

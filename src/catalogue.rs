@@ -6,6 +6,7 @@ use serde::Deserialize;
 use std::path::Path;
 
 const RELEASE_EVERY: usize = 10_000;
+const ISBN_LINKS: usize = 3;
 
 #[derive(Deserialize)]
 struct Index {
@@ -19,14 +20,14 @@ pub fn release(directory: &Path) -> std::io::Result<String> {
 }
 
 fn identifiers(details: &[u8]) -> Vec<String> {
-    let extras = Details::unpacked(details).extras;
-    let mut cursor = Cursor(&extras);
+    let details = Details::unpacked(details);
+    let mut cursor = Cursor(&details.extras);
     cursor.pairs();
-    cursor
-        .texts()
-        .into_iter()
-        .filter(|identifier| identifier.contains(':'))
-        .collect()
+    let texts = cursor.texts().into_iter();
+    let ids = texts.filter(|identifier| identifier.contains(':'));
+    let isbns = details.isbns.iter().take(ISBN_LINKS);
+    let isbns = isbns.map(|key| format!("isbn:{}", catalogue::catalog::isbn13(*key)));
+    ids.chain(isbns).collect()
 }
 
 fn languages(database: &Database) -> Vec<String> {
@@ -178,6 +179,18 @@ mod tests {
         std::fs::write(directory.join("books.json"), index).unwrap();
         assert_eq!(release(&directory).unwrap(), "r7");
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn links_the_isbns_of_an_edition() {
+        let key = catalogue::catalog::isbn_key("9780306406157").unwrap();
+        let details = Details {
+            isbns: vec![key],
+            ..Details::default()
+        };
+        let links = identifiers(&details.encode(&[]));
+        assert_eq!(links, ["isbn:9780306406157"]);
+        assert!(identifiers(&[]).is_empty());
     }
 
     #[test]

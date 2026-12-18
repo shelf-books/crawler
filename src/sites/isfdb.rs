@@ -1,6 +1,7 @@
 use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, clean, first_text, language_code};
 use super::{query_id, select, text, year_in};
+use facts::{Edition, isbn13};
 use scraper::{ElementRef, Html};
 
 pub struct Isfdb;
@@ -172,18 +173,28 @@ fn publications(document: &Html, book: &mut Entity) {
         .filter(|row| !select(*row, "td").is_empty())
         .collect();
     book.add(EDITIONS_COUNT, &rows.len().to_string(), "");
+    let language = book.facts.iter().find(|fact| fact.field == LANGUAGE);
+    let language = language.map(|fact| fact.value.clone()).unwrap_or_default();
     for row in rows {
         let cells: Vec<String> = select(row, "td").into_iter().map(text).collect();
         let cell = |name: &str| column(name).and_then(|index| cells.get(index).cloned());
-        let (field, digits) = isbn(&cell("ISBN").unwrap_or_default());
+        let cell = |name: &str| cell(name).unwrap_or_default();
+        let (field, digits) = isbn(&cell("ISBN"));
         book.add(field, &digits, "");
-        let publisher = cell("Publisher").unwrap_or_default();
-        book.add(
-            PUBLISHER,
-            publisher.split(" / ").next().unwrap_or_default(),
-            "",
-        );
-        book.add(FORMAT, &cell("Format").unwrap_or_default(), "");
+        let publisher = cell("Publisher");
+        let publisher = publisher.split(" / ").next().unwrap_or_default();
+        book.add(PUBLISHER, publisher, "");
+        book.add(FORMAT, &cell("Format"), "");
+        let edition = Edition {
+            id: isbn13(&digits).unwrap_or_else(|| linked_id(row)),
+            language: language.clone(),
+            published: date(&cell("Date")),
+            publisher: publisher.into(),
+            format: cell("Format"),
+            pages: cell("Pages"),
+            title: cell("Title"),
+        };
+        book.add(EDITION, &edition.id, &edition.detail());
     }
     book.facts
         .retain(|fact| fact.field != EDITIONS_COUNT || fact.value != "0");
@@ -293,10 +304,14 @@ mod tests {
             <div class="ContentBox"><h3>Awards</h3><table><tr>
             <td><a href="/x">Win</a></td><td><a href="/x">1988 Lantern Prize</a></td>
             <td>Best Novel</td></tr></table></div>
-            <table class="publications"><tr><th>Title</th><th>Publisher/Pub. Series</th>
-            <th>ISBN/Catalog ID</th><th>Format</th></tr>
-            <tr><td>The Glass Orchard</td><td>Northmark House / Lanterns</td>
-            <td>978-0-00-000000-1</td><td>tp</td></tr></table>"#;
+            <table class="publications"><tr><th>Title</th><th>Date</th>
+            <th>Publisher/Pub. Series</th><th>ISBN/Catalog ID</th><th>Pages</th>
+            <th>Format</th></tr>
+            <tr><td><a href="pl.cgi?606">The Glass Orchard</a></td><td>1987-03-00</td>
+            <td>Northmark House / Lanterns</td>
+            <td>978-0-306-40615-7</td><td>412</td><td>tp</td></tr>
+            <tr><td><a href="pl.cgi?607">The Glass Orchard</a></td><td>1990-00-00</td>
+            <td>Lantern Books</td><td>#LB-12</td><td></td><td>pb</td></tr></table>"#;
         let page = Isfdb.parse("https://www.isfdb.org/cgi-bin/title.cgi?4242", html);
         let book = &page.entities[0];
         assert_eq!(book.id, "4242");
@@ -308,9 +323,16 @@ mod tests {
         assert!(book.has("first_published", "1987-03", ""));
         assert!(book.has("rating", "8.17", "10"));
         assert!(book.has("ratings_count", "6", ""));
-        assert!(book.has("isbn13", "9780000000001", ""));
+        assert!(book.has("isbn13", "9780306406157", ""));
         assert!(book.has("publisher", "Northmark House", ""));
-        assert!(book.has("editions_count", "1", ""));
+        assert!(book.has("editions_count", "2", ""));
+        let detail = "|1987-03|Northmark House|tp|412|The Glass Orchard";
+        assert!(book.has("edition", "9780306406157", detail));
+        assert!(book.has(
+            "edition",
+            "607",
+            "|1990|Lantern Books|pb||The Glass Orchard"
+        ));
         assert_eq!(page.links, ["isfdb-author:901"]);
         assert!(book.has("tag", "fantasy", "5"));
         assert!(!book.has("tag", "dull", "1"));

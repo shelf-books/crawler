@@ -1,5 +1,6 @@
 use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, last_segment};
+use facts::{Edition, isbn13};
 use serde_json::Value;
 
 pub struct Fantlab;
@@ -183,11 +184,24 @@ fn editions(json: &Value, book: &mut Entity) {
         .into_iter()
         .flat_map(|map| map.values());
     for edition in blocks.flat_map(|block| items(block, "list")) {
-        for number in value_text(&edition["isbn"]).split(',') {
+        let numbers = value_text(&edition["isbn"]);
+        for number in numbers.split(',') {
             let (field, digits) = isbn(number);
             book.add(field, &digits, "");
         }
-        book.add(PUBLISHER, &markup(&value_text(&edition["publisher"])), "");
+        let publisher = markup(&value_text(&edition["publisher"]));
+        book.add(PUBLISHER, &publisher, "");
+        let first = numbers.split(',').find_map(isbn13);
+        let found = Edition {
+            id: first.unwrap_or_else(|| value_text(&edition["edition_id"])),
+            language: value_text(&edition["lang_code"]),
+            published: value_text(&edition["year"]),
+            publisher,
+            format: String::new(),
+            pages: value_text(&edition["pages"]),
+            title: value_text(&edition["name"]),
+        };
+        book.add(EDITION, &found.id, &found.detail());
     }
 }
 
@@ -244,7 +258,9 @@ mod tests {
                 "titles": [{"title": "Стеклянный сад"}],
                 "translators": [{"id": 61, "name": "Ола Бренн"}]}]}],
             "editions_blocks": {"10": {"list": [{"isbn": "5-237-00000-2",
-                "publisher": "[pub=33]Северный дом[/pub]"}]}},
+                "publisher": "[pub=33]Северный дом[/pub]", "edition_id": 189,
+                "lang_code": "ru", "year": 1996, "pages": 640, "name": "Сад"},
+                {"isbn": "", "edition_id": 190, "year": 1999}]}},
             "work_root_saga": [{"work_id": 77, "work_name": "Сады"}]}"#;
         let page = Fantlab.parse("https://api.fantlab.ru/work/12/extended", body);
         let book = &page.entities[0];
@@ -262,6 +278,8 @@ mod tests {
         assert!(book.has("translator", "Ола Бренн", "61"));
         assert!(book.has("isbn10", "5237000002", ""));
         assert!(book.has("publisher", "Северный дом", ""));
+        assert!(book.has("edition", "9785237000009", "ru|1996|Северный дом||640|Сад"));
+        assert!(book.has("edition", "190", "|1999"));
         assert!(book.has("series", "Сады", "77"));
         assert!(book.has("cover", "https://fantlab.ru/images/editions/big/5", ""));
         assert_eq!(page.entities[1].kind, Kind::Series);
