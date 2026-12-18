@@ -1,6 +1,6 @@
 use crate::browser::Browser;
 use crate::schedule::{Hosts, Outcome};
-use cloudflare_skip::{Clearance, Session};
+use cloudflare_skip::{Clearance, Session, with_clearance};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -299,6 +299,10 @@ impl Fetcher {
         !self.cached(url).is_some_and(fresh)
     }
 
+    pub async fn plain(&self, url: &str) -> Option<String> {
+        read_text(self.client.get(url).send().await.ok()?).await
+    }
+
     pub async fn get(&self, url: &str) -> Option<Body> {
         if !fetchable(url) {
             return None;
@@ -545,9 +549,13 @@ pub async fn read_text(mut response: Response) -> Option<String> {
             break;
         }
     }
+    Some(decode(bytes))
+}
+
+fn decode(bytes: Vec<u8>) -> String {
     match String::from_utf8(bytes) {
-        Ok(text) => Some(text),
-        Err(error) => Some(error.into_bytes().into_iter().map(char::from).collect()),
+        Ok(text) => text,
+        Err(error) => error.into_bytes().into_iter().map(char::from).collect(),
     }
 }
 
@@ -645,6 +653,7 @@ const MARKERS: [&str; 2] = ["_cf_chl_opt", "<title>Just a moment"];
 
 pub struct Clearances {
     enabled: bool,
+    client: Client,
     session: Session,
     database: Mutex<Connection>,
     protected: Mutex<HashSet<String>>,
@@ -684,7 +693,8 @@ impl Clearances {
             .expect("protected hosts");
         Clearances {
             enabled: !program.is_empty(),
-            session: Session::with_client(client),
+            session: Session::with_client(client.clone()),
+            client,
             database: Mutex::new(connection),
             protected: Mutex::new(protected),
         }
@@ -725,7 +735,21 @@ impl Clearances {
         if let Some(clearance) = self.session.clearance(&host) {
             self.store(&host, &clearance);
         }
-        (page.status < 400).then_some(page.body)
+        if page.status >= 400 {
+            return None;
+        }
+        if !page.body.contains(char::REPLACEMENT_CHARACTER) {
+            return Some(page.body);
+        }
+        self.raw(url, &host).await.or(Some(page.body))
+    }
+
+    async fn raw(&self, url: &str, host: &str) -> Option<String> {
+        let clearance = self.session.clearance(host)?;
+        let response = with_clearance(self.client.get(url), &clearance)
+            .send()
+            .await;
+        read_text(response.ok()?).await
     }
 
     fn stored(&self, host: &str) -> Option<Clearance> {
@@ -754,6 +778,12 @@ impl Clearances {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_latin1_pages_without_replacement_characters() {
+        assert_eq!(decode(b"Mira Hollowa\xef".to_vec()), "Mira Hollowaï");
+        assert_eq!(decode("Mira Hollowaï".as_bytes().to_vec()), "Mira Hollowaï");
+    }
 
     #[test]
     fn remembers_hosts_and_clearances() {

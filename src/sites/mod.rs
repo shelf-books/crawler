@@ -38,7 +38,11 @@ pub struct Target {
     pub kind: Kind,
     pub id: u32,
     pub name: String,
+    #[serde(default)]
+    pub names: Vec<String>,
     pub author: String,
+    #[serde(default)]
+    pub born: u32,
     pub language: String,
     pub links: Vec<String>,
 }
@@ -280,7 +284,9 @@ mod tests {
             kind: Kind::Book,
             id: 1,
             name: "The Glass Orchard".into(),
+            names: Vec::new(),
             author: "Mira Holloway".into(),
+            born: 0,
             language: "en".into(),
             links: vec!["wikidata:Q900001".into(), "isfdb-title:4242".into()],
         };

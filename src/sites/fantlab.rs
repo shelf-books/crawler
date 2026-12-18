@@ -7,6 +7,28 @@ pub struct Fantlab;
 
 const SITE: &str = "https://fantlab.ru";
 
+const SERIES_TYPES: [&str; 2] = ["cycle", "epic"];
+
+const LANGUAGES: [(&str, &str); 17] = [
+    ("ae", "ar"),
+    ("by", "be"),
+    ("cn", "zh"),
+    ("cz", "cs"),
+    ("dk", "da"),
+    ("ee", "et"),
+    ("ge", "ka"),
+    ("gr", "el"),
+    ("il", "he"),
+    ("ir", "fa"),
+    ("jp", "ja"),
+    ("kz", "kk"),
+    ("md", "ro"),
+    ("rs", "sr"),
+    ("se", "sv"),
+    ("ua", "uk"),
+    ("vn", "vi"),
+];
+
 const GROUPS: [(u64, &str); 6] = [
     (1, GENRE),
     (2, TAG),
@@ -73,9 +95,24 @@ fn image(path: &Value) -> String {
     format!("{SITE}{path}")
 }
 
+fn language(code: &Value) -> String {
+    let code = value_text(code);
+    let known = LANGUAGES.iter().find(|(country, _)| *country == code);
+    match known {
+        Some((_, language)) => language.to_string(),
+        None if code == "xx" => String::new(),
+        None => code,
+    }
+}
+
 fn work(id: &str, json: &Value) -> Vec<Entity> {
-    let mut book = Entity::new(Kind::Book, id, &format!("{SITE}/work{id}"));
-    let language = value_text(&json["lang_code"]);
+    let form = value_text(&json["work_type_name"]);
+    let kind = match SERIES_TYPES.contains(&form.as_str()) {
+        true => Kind::Series,
+        false => Kind::Book,
+    };
+    let mut book = Entity::new(kind, id, &format!("{SITE}/work{id}"));
+    let language = language(&json["lang_code"]);
     book.add(TITLE, &value_text(&json["work_name"]), "ru");
     book.add(
         ORIGINAL_TITLE,
@@ -87,7 +124,7 @@ fn work(id: &str, json: &Value) -> Vec<Entity> {
         book.add(ALT_TITLE, &value_text(alternative), "");
     }
     book.add(FIRST_PUBLISHED, &value_text(&json["work_year"]), "");
-    book.add(FORM, &value_text(&json["work_type_name"]), "");
+    book.add(FORM, &form, "");
     book.add(RATING, &value_text(&json["rating"]["rating"]), "10");
     book.add(RATINGS_COUNT, &value_text(&json["rating"]["voters"]), "");
     book.add(REVIEWS_COUNT, &value_text(&json["val_responsecount"]), "");
@@ -156,9 +193,9 @@ fn awards(json: &Value, book: &mut Entity) {
 }
 
 fn translations(json: &Value, book: &mut Entity) {
-    for language in items(json, "translations") {
-        let code = value_text(&language["lang_code"]);
-        for translation in items(language, "translations") {
+    for group in items(json, "translations") {
+        let code = language(&group["lang_code"]);
+        for translation in items(group, "translations") {
             let year = value_text(&translation["year"]);
             for title in items(translation, "titles") {
                 book.add(
@@ -194,7 +231,7 @@ fn editions(json: &Value, book: &mut Entity) {
         let first = numbers.split(',').find_map(isbn13);
         let found = Edition {
             id: first.unwrap_or_else(|| value_text(&edition["edition_id"])),
-            language: value_text(&edition["lang_code"]),
+            language: language(&edition["lang_code"]),
             published: value_text(&edition["year"]),
             publisher,
             format: String::new(),
@@ -284,6 +321,19 @@ mod tests {
         assert!(book.has("cover", "https://fantlab.ru/images/editions/big/5", ""));
         assert_eq!(page.entities[1].kind, Kind::Series);
         assert_eq!(page.links, ["fantlab-author:31"]);
+    }
+
+    #[test]
+    fn files_cycles_as_series_and_country_codes_as_languages() {
+        let body = r#"{"work_name": "Сады", "work_type_name": "cycle", "lang_code": "ee",
+            "awards": {"win": [{"award_name": "Lantern Prize", "contest_year": 1990}]},
+            "translations": [{"lang_code": "il", "translations": [{"year": 2001,
+                "titles": [{"title": "Gardens"}]}]}]}"#;
+        let page = Fantlab.parse("https://api.fantlab.ru/work/77/extended", body);
+        let cycle = &page.entities[0];
+        assert_eq!(cycle.kind, Kind::Series);
+        assert!(cycle.has("original_language", "et", ""));
+        assert!(cycle.has("translation", "Gardens", "he 2001"));
     }
 
     #[test]

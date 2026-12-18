@@ -228,6 +228,32 @@ fn author(url: &str, root: ElementRef) -> Entity {
     author
 }
 
+const FORMER_STATES: [&str; 12] = [
+    "Empire",
+    "Mandatory",
+    "Soviet",
+    "USSR",
+    "Kingdom of",
+    "Austria-Hungary",
+    "Czechoslovakia",
+    "Yugoslavia",
+    "Prussia",
+    "Colony",
+    "British India",
+    "East Germany",
+];
+
+fn historic(place: &str) -> &str {
+    let Some((before, _)) = place.rsplit_once(", ") else {
+        return place;
+    };
+    let former = before.rsplit(", ").next().unwrap_or_default();
+    match FORMER_STATES.iter().any(|state| former.contains(state)) {
+        true => before,
+        false => place,
+    }
+}
+
 fn data(author: &mut Entity, title: ElementRef) {
     let Some(item) = title.next_siblings().find_map(ElementRef::wrap) else {
         return;
@@ -236,7 +262,7 @@ fn data(author: &mut Entity, title: ElementRef) {
     if label == "Born" {
         let place = title.next_sibling().and_then(|node| node.value().as_text());
         let place = place.map_or("", |place| place.trim().trim_start_matches("in "));
-        author.add(BIRTHPLACE, place, "");
+        author.add(BIRTHPLACE, historic(place), "");
     }
     let field = match label.as_str() {
         "Born" => return author.add(BORN, &date(&text(item)), ""),
@@ -252,10 +278,10 @@ fn data(author: &mut Entity, title: ElementRef) {
             WEBSITE => "",
             _ => &last_segment(href),
         };
-        let shown = if field == WEBSITE {
-            href.into()
-        } else {
-            text(link)
+        let shown = match (field, link.attr("title")) {
+            (WEBSITE, _) => href.into(),
+            (_, Some(title)) => title.into(),
+            _ => text(link),
         };
         if !shown
             .trim_matches(['.', '…', ' '])
@@ -334,7 +360,9 @@ mod tests {
             kind: Kind::Book,
             id: 1,
             name: "The Glass Orchard".into(),
+            names: Vec::new(),
             author: "Mira Holloway".into(),
+            born: 0,
             language: "en".into(),
             links: vec!["isbn:9780306406157".into()],
         };
@@ -354,7 +382,12 @@ mod tests {
             <div class="dataTitle">Genre</div><div class="dataItem">
             <a href="/genres/fantasy">Fantasy</a> <a href="/x">...more</a></div>
             <div class="dataTitle">Influences</div><div class="dataItem">
-            <a href="https://www.goodreads.com/author/show/8.Ida_Wren">Ida Wren</a></div>
+            <span id="freeTextContainer1"><a title="Ida Wren"
+            href="https://www.goodreads.com/author/show/8.Ida_Wren">Ida W</a></span>
+            <span id="freeText1" style="display:none"><a title="Ida Wren"
+            href="https://www.goodreads.com/author/show/8.Ida_Wren">Ida Wren</a>,
+            <a title="Ola Brenn" href="https://www.goodreads.com/author/show/6.Ola">Ola
+            Brenn</a></span></div>
             <span itemprop="ratingValue">4.38</span>
             <span itemprop="ratingCount">1,204</span>
             <a href="/author/list/5.Mira">23 distinct works</a>"#;
@@ -363,8 +396,18 @@ mod tests {
         assert!(author.has("name", "Mira Holloway", ""));
         assert!(author.has("born", "1950-05-12", ""));
         assert!(author.has("birthplace", "Port Elva, Northmark", ""));
+        assert_eq!(
+            historic("Port Elva, Northmark Empire, Northmark Republic"),
+            "Port Elva, Northmark Empire"
+        );
+        assert_eq!(
+            historic("Oak Bay, Elvia, Northmark"),
+            "Oak Bay, Elvia, Northmark"
+        );
         assert!(author.has("genre", "Fantasy", "fantasy"));
         assert!(author.has("influence", "Ida Wren", "8"));
+        assert!(author.has("influence", "Ola Brenn", "6"));
+        assert!(!author.has("influence", "Ida W", "8"));
         assert!(author.has("rating", "4.38", "5"));
         assert!(author.has("ratings_count", "1204", ""));
         assert!(author.has("works_count", "23", ""));

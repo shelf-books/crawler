@@ -136,7 +136,9 @@ mod tests {
             kind: Kind::Book,
             id: 1,
             name: "The Glass Orchard".into(),
+            names: Vec::new(),
             author: "Mira Holloway".into(),
+            born: 0,
             language: language.into(),
             links: links.iter().map(|link| link.to_string()).collect(),
         }

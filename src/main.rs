@@ -2,7 +2,9 @@ mod browser;
 mod catalogue;
 mod crawl;
 mod dump;
+mod edits;
 mod fetch;
+mod identity;
 mod reader;
 mod schedule;
 mod sites;
@@ -16,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const CATALOGUE_CHECK: Duration = Duration::from_secs(600);
+const EDITS_CHECK: Duration = Duration::from_secs(3600);
 const METRICS: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(60);
 const BUSY: Duration = Duration::from_secs(5);
@@ -97,6 +100,16 @@ impl Service {
                 eprintln!("catalogue {release}: {changed} targets queued or changed");
             }
             Err(error) => eprintln!("seeding failed: {error}"),
+        }
+    }
+
+    async fn edits(self: &Arc<Service>) {
+        let Some(lines) = self.crawler.fetcher.plain(edits::URL).await else {
+            return eprintln!("edits unavailable at {}", edits::URL);
+        };
+        match self.crawler.set_detached(edits::detached(&lines)) {
+            Ok(count) => eprintln!("edits: {count} detached records removed"),
+            Err(error) => eprintln!("applying edits failed: {error}"),
         }
     }
 
@@ -185,6 +198,13 @@ impl Service {
             loop {
                 seeder.seed().await;
                 tokio::time::sleep(CATALOGUE_CHECK).await;
+            }
+        });
+        let editor = self.clone();
+        tokio::spawn(async move {
+            loop {
+                editor.edits().await;
+                tokio::time::sleep(EDITS_CHECK).await;
             }
         });
         let dumper = self.clone();

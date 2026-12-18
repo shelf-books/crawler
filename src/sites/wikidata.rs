@@ -189,6 +189,7 @@ impl Site for Wikidata {
         entity
             .facts
             .retain(|fact| fact.field != EDITIONS_COUNT || fact.value != "0");
+        drop_retro_twins(&mut entity.facts);
         for link in links.iter().filter(|link| !link.starts_with("wikidata-")) {
             entity.add(LINK, link, "");
         }
@@ -200,6 +201,22 @@ impl Site for Wikidata {
             links,
         }
     }
+}
+
+fn drop_retro_twins(facts: &mut Vec<Fact>) {
+    let awards = facts.iter().filter(|fact| fact.field == AWARD);
+    let retro: Vec<(String, String)> = awards
+        .filter_map(|fact| {
+            Some((
+                fact.value.strip_prefix("Retro ")?.into(),
+                fact.detail.clone(),
+            ))
+        })
+        .collect();
+    facts.retain(|fact| {
+        let twin = (fact.value.clone(), fact.detail.clone());
+        fact.field != AWARD || !retro.contains(&twin)
+    });
 }
 
 fn edition_facts(entity: &Entity) -> Vec<Fact> {
@@ -547,13 +564,38 @@ mod tests {
             kind: Kind::Book,
             id: 1,
             name: String::new(),
+            names: Vec::new(),
             author: String::new(),
+            born: 0,
             language: "en".into(),
             links: (0..12)
                 .map(|number| format!("wikidata-edition:Q{number}"))
                 .collect(),
         };
         assert_eq!(Wikidata.urls(&target).len(), EDITIONS);
+    }
+
+    #[test]
+    fn keeps_only_the_retro_award_when_both_are_stated() {
+        let award = |name: &str| {
+            let link = format!(r#"<a href="/wiki/Q900004">{name}</a>"#);
+            group("P166", &link, &qualifier("P585", "1996"))
+        };
+        let html = award("Lantern Prize for Best Novella")
+            + &award("Retro Lantern Prize for Best Novella")
+            + &group("P1411", r#"<a href="/wiki/Q900005">Lantern Prize</a>"#, "");
+        let page = Wikidata.parse(&format!("{ROOT}/Q900001"), &html);
+        let book = &page.entities[0];
+        let awards: Vec<&str> = book
+            .facts
+            .iter()
+            .filter(|fact| fact.field == "award")
+            .map(|fact| fact.value.as_str())
+            .collect();
+        assert_eq!(
+            awards,
+            ["Retro Lantern Prize for Best Novella", "Lantern Prize"]
+        );
     }
 
     #[test]

@@ -310,7 +310,9 @@ mod tests {
             kind: Kind::Book,
             id,
             name: name.into(),
+            names: Vec::new(),
             author: "Mira Holloway".into(),
+            born: 0,
             language: "en".into(),
             links: Vec::new(),
         }

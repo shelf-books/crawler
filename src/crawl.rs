@@ -1,10 +1,12 @@
+use crate::edits::{Detached, removed};
 use crate::fetch::{Fetcher, now};
-use crate::sites::{self, Entity, Fact, Site, Target};
+use crate::identity::fits;
+use crate::sites::{self, Entity, Fact, Page, Site, Target};
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, params};
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 const ROUNDS: usize = 3;
 
@@ -20,6 +22,14 @@ CREATE TABLE IF NOT EXISTS history (
     site TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, target TEXT NOT NULL,
     facts TEXT NOT NULL, until INTEGER NOT NULL);
 ";
+
+const RETIRE: [&str; 2] = [
+    "INSERT INTO history SELECT site, kind, id, target, facts, ?1 FROM records
+     WHERE target = ?2 AND site = ?3 AND kind = ?4 AND id = ?5",
+    "DELETE FROM records WHERE target = ?2 AND site = ?3 AND kind = ?4 AND id = ?5",
+];
+
+type Key = (String, String, String);
 
 const COLUMNS: [&str; 2] = [
     "ALTER TABLE records ADD COLUMN changed INTEGER NOT NULL DEFAULT 0",
@@ -111,10 +121,82 @@ pub fn save(
     Ok(saved)
 }
 
+fn retire(
+    transaction: &Transaction,
+    reference: &str,
+    keys: &[Key],
+) -> rusqlite::Result<()> {
+    for (site, kind, id) in keys {
+        for sql in RETIRE {
+            let values = params![now(), reference, site, kind, id];
+            transaction.prepare_cached(sql)?.execute(values)?;
+        }
+    }
+    Ok(())
+}
+
+fn keys_where(
+    records: &Connection,
+    sql: &str,
+    values: &[&str],
+) -> rusqlite::Result<Vec<Key>> {
+    let mut select = records.prepare_cached(sql)?;
+    let rows = select.query_map(rusqlite::params_from_iter(values), |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    rows.collect()
+}
+
+pub fn prune(
+    records: &mut Connection,
+    target: &Target,
+    kept: &HashSet<Key>,
+    failed: &HashSet<&str>,
+) -> rusqlite::Result<()> {
+    let reference = format!("{}:{}", target.kind.name(), target.id);
+    let sql = "SELECT site, kind, id FROM records WHERE target = ?";
+    let mut stale = keys_where(records, sql, &[&reference])?;
+    stale.retain(|key| !kept.contains(key) && !failed.contains(key.0.as_str()));
+    let transaction = records.transaction()?;
+    retire(&transaction, &reference, &stale)?;
+    transaction.commit()
+}
+
+pub fn detach(records: &mut Connection, detached: &Detached) -> rusqlite::Result<usize> {
+    let sql = "SELECT site, kind, id FROM records
+               WHERE target = ?1 AND (url = ?2 OR site || ':' || id = ?2)";
+    let transaction = records.transaction()?;
+    let mut count = 0;
+    for ((kind, id), links) in detached {
+        let reference = format!("{}:{id}", kind.name());
+        for link in links {
+            let found = keys_where(&transaction, sql, &[&reference, link])?;
+            count += found.len();
+            retire(&transaction, &reference, &found)?;
+        }
+    }
+    transaction.commit()?;
+    Ok(count)
+}
+
+fn accepted(target: &Target, site: &str, page: Page, detached: &HashSet<String>) -> Page {
+    let subject = page.entities.first();
+    if subject.is_some_and(|subject| removed(detached, site, subject))
+        || !fits(target, &page)
+    {
+        return Page::default();
+    }
+    let mut page = page;
+    page.entities
+        .retain(|entity| !removed(detached, site, entity));
+    page
+}
+
 pub struct Crawler {
     pub fetcher: Fetcher,
     sites: Vec<Box<dyn Site>>,
     records: Mutex<Connection>,
+    detached: RwLock<Detached>,
 }
 
 pub fn visits(sites: &[Box<dyn Site>], target: &Target) -> Vec<(usize, String)> {
@@ -134,12 +216,29 @@ impl Crawler {
             fetcher,
             sites: sites::all(),
             records: Mutex::new(open_records(database)),
+            detached: RwLock::default(),
         }
     }
 
+    pub fn set_detached(&self, detached: Detached) -> rusqlite::Result<usize> {
+        let removed = detach(&mut self.records.lock().unwrap(), &detached)?;
+        *self.detached.write().unwrap() = detached;
+        Ok(removed)
+    }
+
+    fn detached(&self, target: &Target) -> HashSet<String> {
+        let detached = self.detached.read().unwrap();
+        let found = detached.get(&(target.kind, target.id)).cloned();
+        found.unwrap_or_default()
+    }
+
     pub async fn run(&self, target: &Target) -> Option<(usize, bool)> {
+        let detached = self.detached(target);
         let mut target = target.clone();
+        target.links.retain(|link| !detached.contains(link));
         let mut visited = HashSet::new();
+        let mut kept = HashSet::new();
+        let mut failed = HashSet::new();
         let mut saved = 0;
         let mut complete = true;
         for round in 0..ROUNDS {
@@ -163,21 +262,35 @@ impl Crawler {
                 })
                 .collect();
             while let Some((site, url, page)) = pages.next().await {
+                let name = self.sites[site].name();
                 let Some(page) = page else {
+                    failed.insert(name);
                     complete &= !self.fetcher.busy(address(url));
                     continue;
                 };
+                let page = accepted(&target, name, page, &detached);
                 let modified = self.fetcher.modified(address(url));
-                let name = self.sites[site].name();
                 let mut records = self.records.lock().unwrap();
                 let stored = save(&mut records, name, &target, &page.entities, &modified);
                 saved += stored.unwrap_or_default();
+                for entity in &page.entities {
+                    kept.insert((
+                        name.into(),
+                        entity.kind.name().into(),
+                        entity.id.clone(),
+                    ));
+                }
                 for link in page.links {
                     if !target.links.contains(&link) {
                         target.links.push(link);
                     }
                 }
             }
+        }
+        if complete {
+            let pruned =
+                prune(&mut self.records.lock().unwrap(), &target, &kept, &failed);
+            pruned.unwrap_or_else(|error| eprintln!("pruning failed: {error}"));
         }
         Some((saved, complete))
     }
@@ -195,7 +308,9 @@ mod tests {
             kind: Kind::Book,
             id: 7,
             name: "The Glass Orchard".into(),
+            names: Vec::new(),
             author: "Mira Holloway".into(),
+            born: 0,
             language: "en".into(),
             links: Vec::new(),
         };
@@ -234,5 +349,54 @@ mod tests {
             removed,
             r#"[{"field":"rating","value":"8.1","detail":"10"}]"#
         );
+    }
+
+    #[test]
+    fn retires_stale_and_detached_records() {
+        let mut records = open_records(":memory:");
+        let target = Target {
+            kind: Kind::Author,
+            id: 3,
+            name: "Mira Holloway".into(),
+            names: Vec::new(),
+            author: String::new(),
+            born: 0,
+            language: "en".into(),
+            links: Vec::new(),
+        };
+        let entity = |id: &str| {
+            let mut author =
+                Entity::new(Kind::Author, id, &format!("https://w.example/{id}"));
+            author.add("name", "Mira Holloway", "");
+            author
+        };
+        let found = [entity("Q900002"), entity("Q900009")];
+        save(&mut records, "wikidata", &target, &found, "").unwrap();
+        save(&mut records, "isfdb", &target, &[entity("901")], "").unwrap();
+        let count = |records: &Connection, table: &str| -> i64 {
+            let sql = format!("SELECT count(*) FROM {table}");
+            records.query_row(&sql, [], |row| row.get(0)).unwrap()
+        };
+
+        let kept =
+            HashSet::from([("wikidata".into(), "author".into(), "Q900002".into())]);
+        prune(&mut records, &target, &kept, &HashSet::from(["isfdb"])).unwrap();
+        assert_eq!(count(&records, "records"), 2);
+        assert_eq!(count(&records, "history"), 1);
+
+        let detached = Detached::from([(
+            (Kind::Author, 3),
+            HashSet::from(["wikidata:Q900002".to_string()]),
+        )]);
+        assert_eq!(detach(&mut records, &detached).unwrap(), 1);
+        assert_eq!(count(&records, "records"), 1);
+
+        let links = &detached[&(Kind::Author, 3)];
+        let page = Page {
+            entities: vec![entity("Q900002")],
+            links: vec!["isfdb-author:902".into()],
+        };
+        let page = accepted(&target, "wikidata", page, links);
+        assert!(page.entities.is_empty() && page.links.is_empty());
     }
 }

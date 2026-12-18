@@ -9,7 +9,16 @@ pub const CHANGED: &str = "changed";
 pub const MODIFIED: &str = "modified";
 const DERIVED: [&str; 4] = [MATCH, CONFLICT, CHANGED, MODIFIED];
 const DATES: [&str; 4] = [BORN, DIED, FIRST_PUBLISHED, PUBLISHED];
-const SINGLE: [&str; 5] = [BORN, DIED, GENDER, FIRST_PUBLISHED, ORIGINAL_LANGUAGE];
+const SINGLE: [&str; 7] = [
+    BORN,
+    DIED,
+    BIRTHPLACE,
+    DEATHPLACE,
+    GENDER,
+    FIRST_PUBLISHED,
+    ORIGINAL_LANGUAGE,
+];
+const PLACES: [&str; 2] = [BIRTHPLACE, DEATHPLACE];
 const NAMES: [&str; 4] = [TITLE, ORIGINAL_TITLE, NAME, ORIGINAL_NAME];
 const ISBNS: [&str; 3] = [ISBN13, ISBN10, EDITION];
 const BOOK: [&str; 6] = [TITLE, AUTHOR, FIRST_PUBLISHED, ISBN13, LANGUAGE, GENRE];
@@ -43,6 +52,9 @@ fn canonical(field: &str, value: &str) -> String {
     }
     if family(field) == ORIGINAL_LANGUAGE {
         return language(value);
+    }
+    if PLACES.contains(&field) {
+        return normal(value.split(',').next().unwrap_or_default());
     }
     let kept = normal(value);
     if kept.is_empty() {
@@ -361,11 +373,21 @@ mod tests {
         let mut group = vec![
             with(
                 row("wikidata", Kind::Author, "Q900002", author),
-                &[("born", "1950-05-12", ""), ("gender", "female", "")],
+                &[
+                    ("born", "1950-05-12", ""),
+                    ("gender", "female", ""),
+                    ("birthplace", "Port Elva", ""),
+                    ("deathplace", "Oak Bay", ""),
+                ],
             ),
             with(
                 row("fantlab", Kind::Author, "31", author),
-                &[("born", "1951", ""), ("gender", "Female", "")],
+                &[
+                    ("born", "1951", ""),
+                    ("gender", "Female", ""),
+                    ("birthplace", "Port Elva, Northmark", ""),
+                    ("deathplace", "Lund", ""),
+                ],
             ),
             with(
                 row("isfdb", Kind::Author, "901", author),
@@ -382,11 +404,12 @@ mod tests {
             .iter()
             .filter(|fact| fact.field == CONFLICT)
             .collect();
-        assert_eq!(conflicts.len(), 1);
-        assert_eq!(
-            (&*conflicts[0].value, &*conflicts[0].detail),
-            ("born", "1951")
-        );
+        let conflicts: Vec<(&str, &str)> = conflicts
+            .iter()
+            .map(|fact| (fact.value.as_str(), fact.detail.as_str()))
+            .collect();
+        assert_eq!(conflicts, [("born", "1951"), ("deathplace", "lund")]);
+        assert_eq!(fact(&group[0], "birthplace").sites, 2);
         assert_eq!(fact(&group[1], "conflict").detail, "1950-05-12");
         assert_eq!(fact(&group[1], "gender").sites, 2);
         assert_eq!(fact(&group[2], "language").sites, 2);

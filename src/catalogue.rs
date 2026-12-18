@@ -3,10 +3,12 @@ use catalogue::database::Database;
 use catalogue::model::{AuthorRow, Details, EditionRow, Person, Records, read_card};
 use catalogue::text::Cursor;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::Path;
 
 const RELEASE_EVERY: usize = 10_000;
 const ISBN_LINKS: usize = 3;
+const NAMES: usize = 16;
 
 #[derive(Deserialize)]
 struct Index {
@@ -19,15 +21,59 @@ pub fn release(directory: &Path) -> std::io::Result<String> {
     Ok(index.release)
 }
 
-fn identifiers(details: &[u8]) -> Vec<String> {
-    let details = Details::unpacked(details);
+fn identifiers(details: &Details) -> Vec<String> {
     let mut cursor = Cursor(&details.extras);
     cursor.pairs();
     let texts = cursor.texts().into_iter();
-    let ids = texts.filter(|identifier| identifier.contains(':'));
+    texts
+        .filter(|identifier| identifier.contains(':'))
+        .collect()
+}
+
+fn isbn_links(details: &Details) -> impl Iterator<Item = String> + '_ {
     let isbns = details.isbns.iter().take(ISBN_LINKS);
-    let isbns = isbns.map(|key| format!("isbn:{}", catalogue::catalog::isbn13(*key)));
-    ids.chain(isbns).collect()
+    isbns.map(|key| format!("isbn:{}", catalogue::catalog::isbn13(*key)))
+}
+
+fn prefix(link: &str) -> &str {
+    link.split_once(':').map_or("", |(prefix, _)| prefix)
+}
+
+fn majority(links: impl Iterator<Item = String>) -> Vec<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for link in links {
+        *counts.entry(link).or_default() += 1;
+    }
+    let mut most: HashMap<&str, usize> = HashMap::new();
+    for (link, count) in &counts {
+        let best = most.entry(prefix(link)).or_default();
+        *best = (*best).max(*count);
+    }
+    let kept = counts
+        .iter()
+        .filter(|(link, count)| most[prefix(link)] == **count);
+    let mut kept: Vec<String> = kept.map(|(link, _)| link.clone()).collect();
+    kept.sort_unstable();
+    kept
+}
+
+fn common(names: impl Iterator<Item = String>, except: &str) -> Vec<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for name in names.filter(|name| !name.is_empty() && name != except) {
+        *counts.entry(name).or_default() += 1;
+    }
+    let mut names: Vec<(String, usize)> = counts.into_iter().collect();
+    names.sort_unstable_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
+    names.truncate(NAMES);
+    names.into_iter().map(|(name, _)| name).collect()
+}
+
+fn most_common(names: impl Iterator<Item = String>) -> (String, Vec<String>) {
+    let mut names = common(names, "");
+    match names.is_empty() {
+        true => (String::new(), names),
+        false => (names.remove(0), names),
+    }
 }
 
 fn languages(database: &Database) -> Vec<String> {
@@ -67,13 +113,6 @@ struct Best {
     rank: u32,
     row: u32,
     credit: u32,
-}
-
-fn best_by_id(mut candidates: Vec<Best>) -> Vec<Best> {
-    candidates.sort_unstable_by_key(|best| (best.id, best.rank, best.row));
-    candidates.dedup_by_key(|best| best.id);
-    candidates.sort_unstable_by_key(|best| best.row);
-    candidates
 }
 
 fn release_now(database: &Database, count: usize) {
@@ -133,33 +172,59 @@ pub fn each_target(
     };
     let details = Records::new(&database, "details");
     let mut details = details.reader();
-    for (count, best) in best_by_id(books).into_iter().enumerate() {
+    let titles = |edition: &Best| {
+        let card = read_card(cards, rows[edition.row as usize].card);
+        [card.title, card.alternate]
+    };
+    books.sort_unstable_by_key(|best| (best.id, best.rank, best.row));
+    for (count, work) in books
+        .chunk_by(|left, right| left.id == right.id)
+        .enumerate()
+    {
         release_now(&database, count);
+        let best = work[0];
         let card = read_card(cards, rows[best.row as usize].card);
         let first = card.credits.first();
+        let found = work.iter().map(|edition| details(edition.row as usize));
+        let found: Vec<Details> =
+            found.map(|record| Details::unpacked(&record)).collect();
+        let links = majority(found.iter().flat_map(identifiers));
+        let (name, names) = most_common(work.iter().flat_map(titles));
         let book = Target {
             kind: Kind::Book,
             id: best.id,
-            name: card.title,
+            names,
+            name,
             author: first.map(|&credit| credit_name(credit)).unwrap_or_default(),
+            born: 0,
             language: language(best.row),
-            links: identifiers(&details(best.row as usize)),
+            links: links.into_iter().chain(isbn_links(&found[0])).collect(),
         };
         visit(&book, i64::from(best.rank));
     }
     let records = Records::new(&database, "people");
     let mut records = records.reader();
-    for (count, best) in best_by_id(people).into_iter().enumerate() {
+    people.sort_unstable_by_key(|best| (best.id, best.rank, best.row));
+    for (count, credits) in people
+        .chunk_by(|left, right| left.id == right.id)
+        .enumerate()
+    {
         release_now(&database, count);
-        let person =
-            Person::decode(&records(credit_authors[best.credit as usize] as usize));
+        let best = credits[0];
+        let row = credit_authors[best.credit as usize] as usize;
+        let person = Person::decode(&records(row)).unwrap_or_default();
+        let credited = credits.iter().map(|credit| credit_name(credit.credit));
+        let (name, mut names) = most_common(credited);
+        names.extend(common(person.names.into_iter(), &name));
         let author = Target {
             kind: Kind::Author,
             id: best.id,
-            name: credit_name(best.credit),
+            names,
+            name,
             author: String::new(),
+            born: authors[row].born,
             language: language(best.row),
-            links: person.map(|person| person.identifiers).unwrap_or_default(),
+            links: person.identifiers,
         };
         visit(&author, i64::from(best.rank));
     }
@@ -188,28 +253,49 @@ mod tests {
             isbns: vec![key],
             ..Details::default()
         };
-        let links = identifiers(&details.encode(&[]));
+        let links: Vec<String> = isbn_links(&details).collect();
         assert_eq!(links, ["isbn:9780306406157"]);
-        assert!(identifiers(&[]).is_empty());
+        assert!(identifiers(&Details::default()).is_empty());
+    }
+
+    #[test]
+    fn keeps_the_links_most_editions_agree_on() {
+        let links = [
+            "wikidata:Q900001",
+            "ol:OL7W",
+            "wikidata:Q900002",
+            "wikidata:Q900002",
+            "ol:OL7W",
+            "viaf:41",
+            "viaf:42",
+        ];
+        let kept = majority(links.into_iter().map(String::from));
+        let expected = ["ol:OL7W", "viaf:41", "viaf:42", "wikidata:Q900002"];
+        assert_eq!(kept, expected);
+    }
+
+    #[test]
+    fn keeps_the_most_common_other_titles() {
+        let titles = [
+            "Glass",
+            "",
+            "Orchard",
+            "Glass",
+            "The Glass Orchard",
+            "Orchard",
+        ];
+        let titles = titles.into_iter().chain(["Glass"]).map(String::from);
+        assert_eq!(
+            common(titles.clone(), "The Glass Orchard"),
+            ["Glass", "Orchard"]
+        );
+        let (name, others) = most_common(titles);
+        assert_eq!((name.as_str(), others.len()), ("Glass", 2));
     }
 
     #[test]
     fn ranks_by_popularity_within_each_language() {
         let keys = [(1, 0.5), (0, 0.1), (1, 0.9), (0, 0.7)];
         assert_eq!(ranks(&keys), [1, 1, 0, 0]);
-    }
-
-    #[test]
-    fn keeps_the_best_ranked_row_of_each_id() {
-        let best = |id, rank, row| Best {
-            id,
-            rank,
-            row,
-            credit: 0,
-        };
-        let found = best_by_id(vec![best(7, 3, 0), best(5, 0, 1), best(7, 1, 2)]);
-        let found: Vec<(u32, u32)> =
-            found.iter().map(|best| (best.id, best.row)).collect();
-        assert_eq!(found, [(5, 1), (7, 2)]);
     }
 }

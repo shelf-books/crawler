@@ -1,6 +1,6 @@
 use super::fields::*;
-use super::{Entity, Kind, Page, Site, Target, clean, first_text, language_code};
-use super::{query_id, select, text, year_in};
+use super::{Entity, Kind, Page, Site, Target, clean, language_code};
+use super::{query_id, select, year_in};
 use facts::{Edition, isbn13};
 use scraper::{ElementRef, Html};
 
@@ -71,10 +71,10 @@ fn fields(document: &Html) -> Vec<Field<'_>> {
             if ends_field(element) {
                 break;
             }
-            value.extend(element.text());
+            value.push_str(&visible(element));
             elements.push(element);
         }
-        let label = text(label).trim_end_matches(':').to_string();
+        let label = visible(label).trim_end_matches(':').to_string();
         fields.push(Field {
             label,
             value: clean(&value),
@@ -82,6 +82,32 @@ fn fields(document: &Html) -> Vec<Field<'_>> {
         });
     }
     fields
+}
+
+const TOOLTIP: [&str; 2] = ["mouseover", "tooltiptext"];
+
+fn tooltip(element: ElementRef) -> bool {
+    let classes = element.value().classes();
+    classes.into_iter().any(|class| TOOLTIP.contains(&class))
+}
+
+fn visible(element: ElementRef) -> String {
+    let shown = element.descendants().filter(|node| {
+        let mut around = node.ancestors().filter_map(ElementRef::wrap);
+        !around.any(tooltip)
+    });
+    let texts = shown.filter_map(|node| node.value().as_text().map(|text| &**text));
+    clean(&texts.collect::<String>())
+}
+
+fn romanized(element: ElementRef) -> Vec<String> {
+    let tips = select(element, ".tooltiptext").into_iter();
+    let lines = tips.flat_map(|tip| tip.text().map(clean).collect::<Vec<_>>());
+    lines.filter(|line| !line.is_empty()).collect()
+}
+
+fn first_text(element: ElementRef, css: &str) -> Option<String> {
+    select(element, css).first().map(|found| visible(*found))
 }
 
 fn linked_id(element: ElementRef) -> String {
@@ -104,7 +130,7 @@ fn title(url: &str, document: &Html) -> Vec<Entity> {
             "User Rating" => rating(value, &mut book),
             "Variant Title of" => {
                 for link in &field.elements {
-                    book.add(WORK, &text(*link), &linked_id(*link));
+                    book.add(WORK, &visible(*link), &linked_id(*link));
                 }
             }
             "Webpages" => webpages(&field, &mut book),
@@ -119,7 +145,7 @@ fn title(url: &str, document: &Html) -> Vec<Entity> {
                     .iter()
                     .filter(|link| !linked_id(**link).is_empty())
                 {
-                    book.add(role, &text(*link), &linked_id(*link));
+                    book.add(role, &visible(*link), &linked_id(*link));
                 }
             }
             "Series" => {
@@ -165,7 +191,7 @@ fn webpages(field: &Field, entity: &mut Entity) {
 fn publications(document: &Html, book: &mut Entity) {
     let tables = select(document.root_element(), "table.publications");
     let Some(table) = tables.first() else { return };
-    let headers: Vec<String> = select(*table, "th").into_iter().map(text).collect();
+    let headers: Vec<String> = select(*table, "th").into_iter().map(visible).collect();
     let column = |name: &str| headers.iter().position(|header| header.starts_with(name));
     let rows = select(*table, "tr");
     let rows: Vec<_> = rows
@@ -176,7 +202,7 @@ fn publications(document: &Html, book: &mut Entity) {
     let language = book.facts.iter().find(|fact| fact.field == LANGUAGE);
     let language = language.map(|fact| fact.value.clone()).unwrap_or_default();
     for row in rows {
-        let cells: Vec<String> = select(row, "td").into_iter().map(text).collect();
+        let cells: Vec<String> = select(row, "td").into_iter().map(visible).collect();
         let cell = |name: &str| column(name).and_then(|index| cells.get(index).cloned());
         let cell = |name: &str| cell(name).unwrap_or_default();
         let (field, digits) = isbn(&cell("ISBN"));
@@ -216,7 +242,7 @@ fn translations(document: &Html, book: &mut Entity) {
     for table in select(document.root_element(), "table.variantscolumn") {
         if !select(table, "th")
             .iter()
-            .any(|header| text(*header) == "Language")
+            .any(|header| visible(*header) == "Language")
         {
             continue;
         }
@@ -225,9 +251,9 @@ fn translations(document: &Html, book: &mut Entity) {
             let [year, language, title] = cells.as_slice() else {
                 continue;
             };
-            let code = language_code(&text(*language));
-            let name = first_text(*title, "a").unwrap_or_else(|| text(*title));
-            let year = year_in(&text(*year));
+            let code = language_code(&visible(*language));
+            let name = first_text(*title, "a").unwrap_or_else(|| visible(*title));
+            let year = year_in(&visible(*year));
             book.add(TRANSLATION, &name, &format!("{code} {year}"));
         }
     }
@@ -250,7 +276,7 @@ fn awards(document: &Html, book: &mut Entity) {
             continue;
         };
         let won = place == "Win" || place == "1";
-        let category = rest.first().map(|cell| text(*cell)).unwrap_or_default();
+        let category = rest.first().map(|cell| visible(*cell)).unwrap_or_default();
         book.add(
             AWARD,
             name,
@@ -274,7 +300,11 @@ fn author(url: &str, document: &Html) -> Entity {
             "Author Tags" => tags(value, &mut author),
             "Used These Alternate Names" | "Alternate Names" => {
                 for element in &field.elements {
-                    author.add(PSEUDONYM, &text(*element), &linked_id(*element));
+                    let id = linked_id(*element);
+                    author.add(PSEUDONYM, &visible(*element), &id);
+                    for name in romanized(*element) {
+                        author.add(PSEUDONYM, &name, &id);
+                    }
                 }
             }
             _ => {}
@@ -346,11 +376,18 @@ mod tests {
             <li><b>Author:</b> Mira Holloway
             <li><b>Birthdate:</b> 12 May 1950
             <li><b>Used These Alternate Names:</b>
-              <a href="https://www.isfdb.org/cgi-bin/ea.cgi?902">M. H. Lowe</a>
+              <a href="https://www.isfdb.org/cgi-bin/ea.cgi?902">M. H. Lowe</a>,
+              <div class="tooltip"><a href="https://www.isfdb.org/cgi-bin/ea.cgi?903"
+              >Мира Холлоуэй</a><sup class="mouseover">?</sup><span
+              class="tooltiptext">Mira Kholloui<br>Mira Holloway</span></div>
             </ul></div>"#;
         let page = Isfdb.parse("https://www.isfdb.org/cgi-bin/ea.cgi?901", html);
         let author = &page.entities[0];
         assert!(author.has("born", "1950-05-12", ""));
         assert!(author.has("pseudonym", "M. H. Lowe", "902"));
+        assert!(author.has("pseudonym", "Мира Холлоуэй", "903"));
+        assert!(author.has("pseudonym", "Mira Kholloui", "903"));
+        assert!(author.has("pseudonym", "Mira Holloway", "903"));
+        assert!(!author.facts.iter().any(|fact| fact.value.contains('?')));
     }
 }

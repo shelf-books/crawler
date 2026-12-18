@@ -27,6 +27,7 @@ sha2 = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util"] }
 url = "2"
 zstd = "0.13"
+deunicode = "1.6.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
