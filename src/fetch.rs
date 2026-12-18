@@ -13,7 +13,7 @@ use reqwest::header::{
     ETAG, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER,
     SERVER,
 };
-use reqwest::{Client, Response, StatusCode, Url};
+use reqwest::{Client, Response, Url};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -28,6 +28,8 @@ pub const AGENT: &str = concat!(
     " (+https://github.com/shelf-books/crawler)"
 );
 const MIN_DELAY: Duration = Duration::from_secs(1);
+const ROBOTS_FRESH: Duration = Duration::from_secs(86_400);
+const ROBOTS_RETRY: Duration = Duration::from_secs(3600);
 const MAX_DELAY: Duration = Duration::from_secs(30);
 const FRESH: i64 = 30 * 86400;
 const MAX_BYTES: usize = 4 << 20;
@@ -84,7 +86,7 @@ pub struct Fetcher {
     client: Client,
     hosts: Hosts,
     pages: Arc<Semaphore>,
-    robots: Mutex<HashMap<String, Robots>>,
+    robots: Mutex<HashMap<String, (Robots, Instant)>>,
     cache: Mutex<Connection>,
     browser_program: String,
     browser: Mutex<Option<(Arc<Browser>, Instant)>>,
@@ -434,18 +436,21 @@ impl Fetcher {
             return Robots::default();
         };
         let origin = parsed.origin().ascii_serialization();
-        if let Some(robots) = self.robots.lock().unwrap().get(&origin) {
-            return robots.clone();
+        let known = self.robots.lock().unwrap().get(&origin).cloned();
+        if let Some((robots, _)) = known.filter(|(_, until)| Instant::now() < *until) {
+            return robots;
         }
         let response = self.client.get(format!("{origin}/robots.txt")).send().await;
-        let text = match response {
-            Ok(response) if response.status() == StatusCode::OK => {
-                read_text(response).await
-            }
-            _ => None,
+        let (status, text) = match response {
+            Ok(response) => (Some(response.status().as_u16()), read_text(response).await),
+            Err(_) => (None, None),
         };
-        let robots = parse_robots(&text.unwrap_or_default());
-        self.robots.lock().unwrap().insert(origin, robots.clone());
+        let (robots, fresh) = robots_answer(status, &text.unwrap_or_default());
+        let until = Instant::now() + fresh;
+        self.robots
+            .lock()
+            .unwrap()
+            .insert(origin, (robots.clone(), until));
         robots
     }
 
@@ -568,6 +573,20 @@ fn allowed(robots: &Robots, url: &str) -> bool {
         (None, _) => true,
         (Some(_), None) => false,
         (Some(disallow), Some(allow)) => allow >= disallow,
+    }
+}
+
+pub fn robots_answer(status: Option<u16>, text: &str) -> (Robots, Duration) {
+    match status {
+        Some(200) => (parse_robots(text), ROBOTS_FRESH),
+        Some(400..=428 | 430..=499) => (Robots::default(), ROBOTS_FRESH),
+        _ => {
+            let closed = Robots {
+                disallowed: vec!["/".into()],
+                ..Robots::default()
+            };
+            (closed, ROBOTS_RETRY)
+        }
     }
 }
 
@@ -776,6 +795,21 @@ mod tests {
         assert!(!cloudflare_challenge("", "cloudflare", 503, "Busy"));
         assert!(!cloudflare_challenge("", "cloudflare", 200, page));
         assert!(!cloudflare_challenge("", "nginx", 403, page));
+    }
+
+    #[test]
+    fn closes_hosts_whose_robots_cannot_be_read_and_reads_them_again() {
+        let page = "https://example.org/book/1";
+        let (missing, fresh) = robots_answer(Some(404), "");
+        assert!(allowed(&missing, page));
+        assert_eq!(fresh, ROBOTS_FRESH);
+        for status in [Some(429), Some(503), None] {
+            let (closed, fresh) = robots_answer(status, "");
+            assert!(!allowed(&closed, page));
+            assert_eq!(fresh, ROBOTS_RETRY);
+        }
+        let (read, _) = robots_answer(Some(200), "User-agent: *\nDisallow: /book\n");
+        assert!(!allowed(&read, page));
     }
 
     #[test]

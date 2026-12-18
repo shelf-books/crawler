@@ -24,6 +24,7 @@ mod runeberg;
 mod senscritique;
 mod sfadb;
 mod sfe;
+mod shops;
 mod storygraph;
 mod wikidata;
 
@@ -109,7 +110,9 @@ pub trait Site: Send + Sync {
 }
 
 pub fn all() -> Vec<Box<dyn Site>> {
-    vec![
+    let shops = facts::shops::SHOPS.iter();
+    let shops = shops.map(|shop| Box::new(shops::Shop(shop)) as Box<dyn Site>);
+    let sites: Vec<Box<dyn Site>> = vec![
         Box::new(wikidata::Wikidata),
         Box::new(goodreads::Goodreads),
         Box::new(isfdb::Isfdb),
@@ -136,7 +139,8 @@ pub fn all() -> Vec<Box<dyn Site>> {
         Box::new(fancyclopedia::Fancyclopedia),
         Box::new(hardcover::Hardcover),
         Box::new(lubimyczytac::Lubimyczytac),
-    ]
+    ];
+    sites.into_iter().chain(shops).collect()
 }
 
 pub const IDS: [(&str, &str); 29] = [

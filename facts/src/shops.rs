@@ -2,7 +2,7 @@ use crate::isbn13;
 
 pub struct Shop {
     pub site: &'static str,
-    pub name: &'static str,
+    pub label: &'static str,
     pub country: &'static str,
     pub languages: &'static [&'static str],
     pub url: &'static str,
@@ -10,14 +10,14 @@ pub struct Shop {
 
 const fn shop(
     site: &'static str,
-    name: &'static str,
+    label: &'static str,
     country: &'static str,
     languages: &'static [&'static str],
     url: &'static str,
 ) -> Shop {
     Shop {
         site,
-        name,
+        label,
         country,
         languages,
         url,
@@ -252,13 +252,13 @@ mod tests {
     #[test]
     fn builds_links_from_isbns() {
         let found = links("0-306-40615-2", "de");
-        let names: Vec<&str> = found.iter().map(|(shop, _)| shop.name).collect();
+        let names: Vec<&str> = found.iter().map(|(shop, _)| shop.label).collect();
         assert_eq!(names, ["Thalia", "Hugendubel", "Amazon", "AbeBooks"]);
         assert_eq!(found[0].1, "https://www.thalia.de/suche?sq=9780306406157");
         assert_eq!(found[2].1, "https://www.amazon.de/dp/0306406152");
         let late = links("979-10-90636-07-1", "de");
         assert_eq!(late.len(), 3);
-        assert!(late.iter().all(|(shop, _)| shop.name != "Amazon"));
+        assert!(late.iter().all(|(shop, _)| shop.label != "Amazon"));
         assert!(links("not an isbn", "de").is_empty());
         assert_eq!(isbn10("9780804429573").as_deref(), Some("080442957X"));
     }

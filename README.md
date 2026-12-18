@@ -65,6 +65,35 @@ Nobel Prize, authors) whose Wikidata item names that award, plus the BBC Big Rea
 English works with a Wikidata item. The list page is cached once; the target's title and
 author ride along in the URL fragment so that only its own entry is kept.
 
+### Shops
+
+Prices and buy links come from the shops in `facts/src/shops.rs` (`facts::shops`), which the
+site shares. For every shop the crate builds a link from an ISBN (`facts::shops::links`), so
+a buy link never needs a fetch. Each shop is also a site here (`shop-thalia`, …): for a book
+target in one of the shop's languages it asks for the shop's page of the target's first ISBN,
+if robots.txt allows that page at the time of the request. A page counts only when it names
+the ISBN; it gives `price` (amount with two decimals, detail the ISO currency), `availability`
+(schema.org name, such as `InStock`) and `buy` (the page, detail the shop's name), read from
+schema.org offers in JSON-LD, `itemprop` microdata or `product:price` meta tags. Shops whose
+robots.txt blocks the page (AbeBooks `/servlet/`, Litres `/search/`) are never fetched; only
+the link is offered.
+
+| Language | Shops |
+| --- | --- |
+| en | Amazon US, Barnes & Noble, Bookshop.org, Amazon UK, Waterstones, Bookshop.org UK |
+| de | Thalia, Hugendubel, Amazon DE |
+| fr | Fnac, Decitre, Amazon FR |
+| es, ca | Casa del Libro, Amazon ES |
+| it | IBS, Amazon IT |
+| nl | bol.com, Amazon NL |
+| sv | Adlibris, Bokus, Amazon SE |
+| pl | Empik, Amazon PL |
+| ja | Amazon JP |
+| ru | Litres |
+| all | AbeBooks |
+
+Amazon links need an ISBN-10 (`/dp/<isbn10>`), so there are none for 979 ISBNs.
+
 Not crawled:
 
 | Site | Reason |
@@ -154,8 +183,10 @@ and one line in `sites::all()`.
 
 - The User-Agent names the project and this repository:
   `shelf-crawler/<version> (+https://github.com/shelf-books/crawler)`.
-- robots.txt is read once per origin; its `Disallow` rules for `*` and `shelf-crawler`
-  are obeyed, and so is `Crawl-delay` (capped at 30 s).
+- robots.txt is read per origin and read again after a day, so changes are obeyed at run
+  time; its `Allow` and `Disallow` rules for `*` and `shelf-crawler` are obeyed, and so is
+  `Crawl-delay` (capped at 30 s). As in RFC 9309, a robots.txt that answers 4xx allows
+  everything, while 429, 5xx or no answer closes the origin for an hour.
 - One request at a time per host and at least 1 s between them. Each host has its own
   queue served in turn, so a slow host never holds up the others. Up to
   `CRAWLER_PARALLEL` targets are crawled at once, so many hosts are kept busy.

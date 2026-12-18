@@ -60,6 +60,9 @@ pub const PART: &str = "part";
 pub const WIKIPEDIA: &str = "wikipedia";
 pub const LINK: &str = "link";
 pub const EDITION: &str = "edition";
+pub const PRICE: &str = "price";
+pub const AVAILABILITY: &str = "availability";
+pub const BUY: &str = "buy";
 
 const MONTHS: [&str; 12] = [
     "january",
