@@ -306,7 +306,7 @@ fn link(statement: &Statement) -> Option<String> {
     }
     let mut known = LINKS.iter().chain(&super::IDS);
     let (_, prefix) = known.find(|(known, _)| *known == snak.property)?;
-    Some(format!("{prefix}:{}", snak.value))
+    (!snak.value.is_empty()).then(|| format!("{prefix}:{}", snak.value))
 }
 
 fn add(entity: &mut Entity, statement: &Statement, edition: bool) {
@@ -423,10 +423,12 @@ fn snak(property: &str, value: ElementRef) -> Snak {
     };
     let shown = shown
         .trim_end_matches("Gregorian")
-        .trim_end_matches("Julian");
+        .trim_end_matches("Julian")
+        .trim();
+    let unnamed = !item.is_empty() && shown == item;
     Snak {
         property: property.into(),
-        value: shown.trim().into(),
+        value: if unnamed { "" } else { shown }.into(),
         item: item.into(),
         language: language.into(),
     }
@@ -480,6 +482,7 @@ mod tests {
                 r#"<a href="/wiki/Q900004">Lantern Prize</a>"#,
                 &qualifier("P585", "1988"),
             ),
+            group("P166", r#"<a href="/wiki/Q900006">Q900006</a>"#, ""),
             group(
                 "P2969",
                 r#"<a class="wb-external-id" href="/x">5150</a>"#,
@@ -519,6 +522,7 @@ mod tests {
         assert!(book.has("series", "Orchards", "Q900003"));
         assert!(book.has("series_position", "2", "Q900003"));
         assert!(book.has("award", "Lantern Prize", "won 1988"));
+        assert!(!book.facts.iter().any(|fact| fact.value == "Q900006"));
         assert_eq!(
             page.links,
             [
