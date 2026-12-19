@@ -1,7 +1,7 @@
 use crate::edits::{Detached, removed};
 use crate::fetch::{Fetcher, now};
 use crate::identity::fits;
-use crate::sites::{self, Entity, Fact, Page, Site, Target};
+use crate::sites::{self, Entity, Fact, Kind, Page, Site, Target};
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use rusqlite::{Connection, Transaction, params};
@@ -162,6 +162,61 @@ pub fn prune(
     transaction.commit()
 }
 
+const STORED: &str = "SELECT site, records.kind, records.id, url, facts,
+        records.target, queue.target
+    FROM records LEFT JOIN queue
+    ON queue.kind = substr(records.target, 1, instr(records.target, ':') - 1)
+        AND queue.id = CAST(substr(records.target, instr(records.target, ':') + 1)
+            AS INTEGER)";
+
+fn misplaced(target: Option<&str>, entity: Entity) -> bool {
+    let Some(target) = target else {
+        return true;
+    };
+    let Ok(target) = serde_json::from_str::<Target>(target) else {
+        return false;
+    };
+    let subject = target.kind == Kind::Author || target.kind == entity.kind;
+    let page = Page {
+        entities: vec![entity],
+        links: Vec::new(),
+    };
+    subject && !fits(&target, &page)
+}
+
+fn misplaced_records(records: &Connection) -> rusqlite::Result<Vec<(String, Key)>> {
+    let mut select = records.prepare(STORED)?;
+    let mut rows = select.query([])?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        let (site, kind, id): Key = (row.get(0)?, row.get(1)?, row.get(2)?);
+        let facts = serde_json::from_str(&row.get::<_, String>(4)?);
+        let (Some(known), Ok(facts)) = (Kind::parse(&kind), facts) else {
+            continue;
+        };
+        let entity = Entity {
+            kind: known,
+            id: id.clone(),
+            url: row.get(3)?,
+            facts,
+        };
+        if misplaced(row.get::<_, Option<String>>(6)?.as_deref(), entity) {
+            found.push((row.get(5)?, (site, kind, id)));
+        }
+    }
+    Ok(found)
+}
+
+pub fn recheck(records: &mut Connection) -> rusqlite::Result<usize> {
+    let misplaced = misplaced_records(records)?;
+    let transaction = records.transaction()?;
+    for (reference, key) in &misplaced {
+        retire(&transaction, reference, std::slice::from_ref(key))?;
+    }
+    transaction.commit()?;
+    Ok(misplaced.len())
+}
+
 pub fn detach(records: &mut Connection, detached: &Detached) -> rusqlite::Result<usize> {
     let sql = "SELECT site, kind, id FROM records
                WHERE target = ?1 AND (url = ?2 OR site || ':' || id = ?2)";
@@ -299,7 +354,7 @@ impl Crawler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sites::Kind;
+    use crate::schedule::Queue;
 
     #[test]
     fn keeps_replaced_facts_and_the_time_of_the_change() {
@@ -400,5 +455,47 @@ mod tests {
         };
         let page = accepted(&target, "wikidata", page, links);
         assert!(page.entities.is_empty() && page.links.is_empty());
+    }
+
+    #[test]
+    fn retires_records_of_other_people_and_of_targets_no_longer_queued() {
+        let database = std::env::temp_dir().join("crawler-recheck-test.db");
+        let _ = std::fs::remove_file(&database);
+        let path = database.to_string_lossy();
+        let author = |id, name: &str| Target {
+            kind: Kind::Author,
+            id,
+            name: name.into(),
+            names: Vec::new(),
+            author: String::new(),
+            authors: Vec::new(),
+            born: 0,
+            language: "en".into(),
+            links: Vec::new(),
+        };
+        let mira = author(3, "Mira Holloway");
+        let merged = author(4, "Ola Brenn");
+        let person = |id, name| {
+            let mut person = Entity::new(Kind::Author, id, "https://w.example");
+            person.add("name", name, "");
+            person
+        };
+        let people = [person("Q1", "Mira Holloway"), person("Q2", "Ola Brenn")];
+        let mut records = open_records(&path);
+        save(&mut records, "wikidata", &mira, &people, "").unwrap();
+        save(&mut records, "wikidata", &merged, &people[1..], "").unwrap();
+        let queue = Queue::open(&path);
+        let seeded = queue.seed(|insert| {
+            insert(&mira, 1);
+            Ok(())
+        });
+        assert_eq!(seeded.unwrap(), 1);
+
+        assert_eq!(recheck(&mut records).unwrap(), 2);
+        let left = "SELECT group_concat(target || id) FROM records";
+        let left: String = records.query_row(left, [], |row| row.get(0)).unwrap();
+        assert_eq!(left, "author:3Q1");
+        assert_eq!(recheck(&mut records).unwrap(), 0);
+        std::fs::remove_file(database).unwrap();
     }
 }

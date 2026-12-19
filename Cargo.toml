@@ -14,6 +14,7 @@ members = ["facts"]
 facts = { path = "facts" }
 catalogue = { git = "https://github.com/shelf-books/catalogue" }
 cloudflare-skip = "1.0.1"
+encoding_rs = "0.8"
 flate2 = "1.1"
 futures = "0.3"
 hickory-resolver = "0.26"

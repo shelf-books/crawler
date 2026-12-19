@@ -8,9 +8,9 @@ pub struct Isfdb;
 
 const ROOT: &str = "https://www.isfdb.org/cgi-bin";
 
-struct Field<'a> {
-    label: String,
-    value: String,
+pub struct Field<'a> {
+    pub label: String,
+    pub value: String,
     elements: Vec<ElementRef<'a>>,
 }
 
@@ -54,7 +54,7 @@ fn ends_field(element: ElementRef) -> bool {
             .any(|class| class == "notes" || class == "recordID")
 }
 
-fn fields(document: &Html) -> Vec<Field<'_>> {
+pub fn fields(document: &Html) -> Vec<Field<'_>> {
     let boxes = select(document.root_element(), "div.ContentBox");
     let Some(content) = boxes.first() else {
         return Vec::new();
@@ -91,7 +91,7 @@ fn tooltip(element: ElementRef) -> bool {
     classes.into_iter().any(|class| TOOLTIP.contains(&class))
 }
 
-fn visible(element: ElementRef) -> String {
+pub fn visible(element: ElementRef) -> String {
     let shown = element.descendants().filter(|node| {
         let mut around = node.ancestors().filter_map(ElementRef::wrap);
         !around.any(tooltip)

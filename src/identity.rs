@@ -30,8 +30,17 @@ pub fn fits(target: &Target, page: &Page) -> bool {
 
 fn same_book(target: &Target, book: &Entity) -> bool {
     let titles = known(target);
+    let credited = any_match(&authors(target), book, &[AUTHOR], credit);
     any_match(&titles, book, &TITLES, title)
-        && any_match(&authors(target), book, &[AUTHOR], credit)
+        && (credited || transliterated(book) && any_match(&titles, book, &TITLES, exact))
+}
+
+fn transliterated(book: &Entity) -> bool {
+    !values(book, &[AUTHOR]).any(|name| name.contains(|c: char| c.is_ascii_alphabetic()))
+}
+
+fn exact(left: &str, right: &str) -> bool {
+    normal(left) == normal(right)
 }
 
 fn same_person(target: &Target, author: &Entity) -> bool {
@@ -295,6 +304,16 @@ mod tests {
         assert!(fits(&book, &page(Kind::Author, &[("name", "Edda Quill")])));
         let titled = [("title", "Glass"), ("author", "Prof. Dr. Edda Maria Quill")];
         assert!(fits(&book, &page(Kind::Book, &titled)));
+    }
+
+    #[test]
+    fn needs_the_exact_title_when_the_author_is_transliterated() {
+        let book = target(Kind::Book, "The Salt Road", &[], "Cormac McCreath", 0);
+        let shown = |title| [("original_title", title), ("author", "Кормак Маккриф")];
+        assert!(fits(&book, &page(Kind::Book, &shown("The Salt Road"))));
+        assert!(!fits(&book, &page(Kind::Book, &shown("The Salt Roads"))));
+        let latin = [("title", "The Salt Road"), ("author", "Ola Brenn")];
+        assert!(!fits(&book, &page(Kind::Book, &latin)));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::crawl::recheck;
 use crate::fetch::now;
 use crate::sites::Kind;
 use crate::suspects::{self, Report, Suspect, suspects};
@@ -346,6 +347,8 @@ pub fn run(database: &str, output: &Path, catalogue: &str) -> io::Result<PathBuf
     writer
         .busy_timeout(std::time::Duration::from_secs(30))
         .map_err(io::Error::other)?;
+    let misplaced = recheck(&mut writer).map_err(io::Error::other)?;
+    eprintln!("dump: {misplaced} records of other targets removed");
     let mut statement = connection
         .prepare(
             "SELECT site, kind, id, url, target, fetched, facts, changed, modified

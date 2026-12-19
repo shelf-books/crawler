@@ -1,5 +1,5 @@
 use crate::fetch::now;
-use crate::sites::Target;
+use crate::sites::{Kind, Target};
 use rusqlite::{Connection, params};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -55,6 +55,7 @@ impl Queue {
         let transaction = connection.transaction()?;
         let mut changed = 0;
         let mut failure = None;
+        let mut seeded = Vec::new();
         {
             let mut insert = transaction.prepare(
                 "INSERT INTO queue (kind, id, priority, target) VALUES (?, ?, ?, ?)
@@ -64,6 +65,7 @@ impl Queue {
                  WHERE target != excluded.target OR priority != excluded.priority",
             )?;
             fill(&mut |target, priority| {
+                seeded.push(facts::key(target.kind, target.id));
                 let json = serde_json::to_string(target).expect("target json");
                 let values = params![target.kind.name(), target.id, priority, json];
                 match insert.execute(values) {
@@ -75,6 +77,8 @@ impl Queue {
         if let Some(error) = failure {
             return Err(error.into());
         }
+        seeded.sort_unstable();
+        remove_unseeded(&transaction, &seeded)?;
         transaction.commit()?;
         Ok(changed)
     }
@@ -166,6 +170,24 @@ impl Queue {
             params![key, value],
         );
     }
+}
+
+fn remove_unseeded(queue: &Connection, seeded: &[u64]) -> rusqlite::Result<()> {
+    let mut select = queue.prepare("SELECT kind, id FROM queue")?;
+    let rows = select.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let mut gone: Vec<(String, u32)> = Vec::new();
+    for row in rows {
+        let (name, id): (String, u32) = row?;
+        let key = Kind::parse(&name).map(|kind| facts::key(kind, id));
+        if key.is_some_and(|key| seeded.binary_search(&key).is_err()) {
+            gone.push((name, id));
+        }
+    }
+    let mut delete = queue.prepare("DELETE FROM queue WHERE kind = ? AND id = ?")?;
+    for (kind, id) in gone {
+        delete.execute(params![kind, id])?;
+    }
+    Ok(())
 }
 
 pub enum Outcome {
@@ -303,7 +325,6 @@ impl Turn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sites::Kind;
 
     fn target(id: u32, name: &str) -> Target {
         Target {
@@ -343,6 +364,10 @@ mod tests {
         assert_eq!(seed(&queue, &targets), 0);
         seed(&queue, &[(target(2, "First, revised"), 1)]);
         assert_eq!(queue.claim().unwrap().name, "First, revised");
+        let count = "SELECT count(*) FROM queue";
+        let connection = queue.connection.lock().unwrap();
+        let left: i64 = connection.query_row(count, [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 1);
     }
 
     #[tokio::test(start_paused = true)]

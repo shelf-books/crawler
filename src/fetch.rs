@@ -1,6 +1,7 @@
 use crate::browser::Browser;
 use crate::schedule::{Hosts, Outcome};
 use cloudflare_skip::{Clearance, Session, with_clearance};
+use encoding_rs::WINDOWS_1252;
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -59,6 +60,11 @@ impl Cached {
         let mut decoder = GzDecoder::new(self.compressed.as_slice());
         decoder.read_to_string(&mut body).ok()?;
         Some(body)
+    }
+
+    fn misread(&self) -> bool {
+        self.text()
+            .is_none_or(|text| text.contains(char::REPLACEMENT_CHARACTER))
     }
 }
 
@@ -505,7 +511,8 @@ impl Fetcher {
                 fetched: row.get(3)?,
             })
         });
-        row.optional().ok().flatten()
+        let cached = row.optional().ok().flatten();
+        cached.filter(|cached| !cached.misread())
     }
 
     fn touch(&self, url: &str) {
@@ -553,9 +560,12 @@ pub async fn read_text(mut response: Response) -> Option<String> {
 }
 
 fn decode(bytes: Vec<u8>) -> String {
-    match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(error) => error.into_bytes().into_iter().map(char::from).collect(),
+    match str::from_utf8(&bytes) {
+        Err(error) if error.error_len().is_some() => {
+            WINDOWS_1252.decode(&bytes).0.into_owned()
+        }
+        Err(error) => decode(bytes[..error.valid_up_to()].to_vec()),
+        Ok(text) => text.into(),
     }
 }
 
@@ -741,15 +751,17 @@ impl Clearances {
         if !page.body.contains(char::REPLACEMENT_CHARACTER) {
             return Some(page.body);
         }
-        self.raw(url, &host).await.or(Some(page.body))
+        tokio::time::sleep(CLEARANCE_DELAY).await;
+        self.raw(url, &host).await
     }
 
     async fn raw(&self, url: &str, host: &str) -> Option<String> {
-        let clearance = self.session.clearance(host)?;
-        let response = with_clearance(self.client.get(url), &clearance)
-            .send()
-            .await;
-        read_text(response.ok()?).await
+        let request = self.client.get(url);
+        let request = match self.session.clearance(host) {
+            Some(clearance) => with_clearance(request, &clearance),
+            None => request,
+        };
+        read_text(request.send().await.ok()?).await
     }
 
     fn stored(&self, host: &str) -> Option<Clearance> {
@@ -780,9 +792,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_latin1_pages_without_replacement_characters() {
-        assert_eq!(decode(b"Mira Hollowa\xef".to_vec()), "Mira Hollowaï");
-        assert_eq!(decode("Mira Hollowaï".as_bytes().to_vec()), "Mira Hollowaï");
+    fn reads_windows_1252_and_cut_utf8_pages() {
+        let decoded = |bytes: &[u8]| decode(bytes.to_vec());
+        assert_eq!(decoded(b"Holloway\x97\xc9tude"), "Holloway—Étude");
+        assert_eq!(decoded("Étude".as_bytes()), "Étude");
+        assert_eq!(decoded(b"\xc3\x89tude \xe2\x80"), "Étude ");
+    }
+
+    #[test]
+    fn fetches_misread_pages_again() {
+        let database = std::env::temp_dir().join("crawler-misread-test.db");
+        let _ = std::fs::remove_file(&database);
+        let fetcher = Fetcher::new(&database.to_string_lossy(), "", "");
+        let url = "https://isfdb.example/4242";
+        fetcher.store(url, "Mira Hollow\u{fffd}y", "", "");
+        assert!(fetcher.cached(url).is_none());
+        fetcher.store(url, "Mira Holloway", "", "");
+        assert!(fetcher.cached(url).is_some());
+        std::fs::remove_file(database).unwrap();
     }
 
     #[test]

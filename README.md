@@ -242,6 +242,10 @@ $CRAWLER_OUTPUT/
     facts.bin.000         indexed binary database in 256 MiB parts
 ```
 
+Before each dump the stored records are matched again against their current targets:
+records of another person or book, and those of targets the catalogue no longer has, move to
+the `history` table.
+
 There is only one dump: each new one is written to a hidden directory, `current` is switched
 to it atomically, and older dumps are deleted (the one before stays until the next dump, so
 downloads in progress finish). Every fact
@@ -297,6 +301,17 @@ cargo build --release
 ./target/release/crawler lookup book:123   # read the newest dump
 ./target/release/crawler page goodreads-series https://www.goodreads.com/series/45175
                                  # fetch one page and print what a site reads from it
+```
+
+After a change to a parser or to the matching, queue the affected targets again while the
+service is stopped. Pages fetched in the last 30 days are parsed from the cache, except
+those with misread characters, which are fetched again:
+
+```sh
+sqlite3 "$CRAWLER_DB" "UPDATE queue SET done = NULL WHERE (kind, id) IN (
+  SELECT substr(target, 1, instr(target, ':') - 1),
+    CAST(substr(target, instr(target, ':') + 1) AS INTEGER)
+  FROM records WHERE site = 'isfdb-series' OR instr(facts, char(65533)));"
 ```
 
 Releases attach a static `x86_64-unknown-linux-musl` binary that runs on Alpine Linux.

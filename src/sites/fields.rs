@@ -147,6 +147,7 @@ pub fn isbn(text: &str) -> (&'static str, String) {
 
 pub fn award(won: bool, year: &str, category: &str) -> String {
     let result = if won { "won" } else { "nominated" };
+    let year = if year == "0000" { "" } else { year };
     format!("{result} {year} {category}")
 }
 
@@ -195,5 +196,6 @@ mod tests {
         assert_eq!(number("n/a"), "");
         assert_eq!(isbn("5-237-00675-2"), (ISBN10, "5237006752".into()));
         assert_eq!(award(true, "1988", "Novel"), "won 1988 Novel");
+        assert_eq!(award(false, "0000", "Novel"), "nominated  Novel");
     }
 }
