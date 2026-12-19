@@ -306,7 +306,7 @@ impl Fetcher {
     }
 
     pub async fn plain(&self, url: &str) -> Option<String> {
-        read_text(self.client.get(url).send().await.ok()?).await
+        read_body(self.client.get(url).send().await.ok()?).await
     }
 
     pub async fn get(&self, url: &str) -> Option<Body> {
@@ -536,8 +536,7 @@ impl Fetcher {
     }
 }
 
-pub async fn read_text(mut response: Response) -> Option<String> {
-    let response_ok = response.status().is_success();
+pub async fn read_text(response: Response) -> Option<String> {
     let content_type = response.headers().get("content-type");
     let content_type = content_type
         .and_then(|value| value.to_str().ok())
@@ -545,7 +544,14 @@ pub async fn read_text(mut response: Response) -> Option<String> {
     let textual = ["html", "text", "json", "xml"]
         .iter()
         .any(|kind| content_type.contains(kind));
-    if !response_ok || !textual {
+    if !textual {
+        return None;
+    }
+    read_body(response).await
+}
+
+async fn read_body(mut response: Response) -> Option<String> {
+    if !response.status().is_success() {
         return None;
     }
     let mut bytes = Vec::new();
@@ -790,6 +796,7 @@ impl Clearances {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
 
     #[test]
     fn reads_windows_1252_and_cut_utf8_pages() {
@@ -797,6 +804,22 @@ mod tests {
         assert_eq!(decoded(b"Holloway\x97\xc9tude"), "Holloway—Étude");
         assert_eq!(decoded("Étude".as_bytes()), "Étude");
         assert_eq!(decoded(b"\xc3\x89tude \xe2\x80"), "Étude ");
+    }
+
+    #[tokio::test]
+    async fn reads_lines_served_as_binary_file() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/edits.jsonl", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]).unwrap();
+            let answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\
+                Content-Type: application/octet-stream\r\n\r\n{}";
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
+        let fetcher = Fetcher::new(":memory:", "", "");
+        assert_eq!(fetcher.plain(&url).await.as_deref(), Some("{}"));
+        server.join().unwrap();
     }
 
     #[test]
