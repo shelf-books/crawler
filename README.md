@@ -193,8 +193,8 @@ and one line in `sites::all()`.
 - 429 and 503 are retried (twice) after `Retry-After` or a growing pause; every failure
   doubles the host's delay (up to 10 minutes) and every success halves it back. A
   host that keeps failing is left alone for an hour.
-- HTTP/2, gzip, brotli and deflate; pages are cached for 30 days and refreshed with
-  `If-None-Match` and `If-Modified-Since`.
+- HTTP/2, gzip, brotli and deflate; pages are cached for 7 days, then removed a few at
+  a time as new ones are stored.
 - At most 4 MiB per page; only http(s) on default ports and host names that resolve to
   public addresses, redirects included.
 - A headless Chromium is started only for pages that a plain request cannot get (403 or
@@ -304,7 +304,7 @@ cargo build --release
 ```
 
 After a change to a parser or to the matching, queue the affected targets again while the
-service is stopped. Pages fetched in the last 30 days are parsed from the cache, except
+service is stopped. Pages fetched in the last 7 days are parsed from the cache, except
 those with misread characters, which are fetched again:
 
 ```sh

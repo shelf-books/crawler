@@ -10,10 +10,7 @@ use hickory_resolver::config::ServerOrderingStrategy;
 use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::{
-    ETAG, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER,
-    SERVER,
-};
+use reqwest::header::{HeaderName, LAST_MODIFIED, RETRY_AFTER, SERVER};
 use reqwest::{Client, Response, Url};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
@@ -32,7 +29,8 @@ const MIN_DELAY: Duration = Duration::from_secs(1);
 const ROBOTS_FRESH: Duration = Duration::from_secs(86_400);
 const ROBOTS_RETRY: Duration = Duration::from_secs(3600);
 const MAX_DELAY: Duration = Duration::from_secs(30);
-const FRESH: i64 = 30 * 86400;
+const FRESH: i64 = 7 * 86400;
+const REMOVE_AFTER: i64 = FRESH + 3600;
 const MAX_BYTES: usize = 4 << 20;
 const THIN_PAGE: usize = 600;
 const RESOLVERS_USED: usize = 6;
@@ -49,7 +47,6 @@ pub struct Robots {
 
 struct Cached {
     compressed: Vec<u8>,
-    etag: String,
     modified: String,
     fetched: i64,
 }
@@ -60,6 +57,10 @@ impl Cached {
         let mut decoder = GzDecoder::new(self.compressed.as_slice());
         decoder.read_to_string(&mut body).ok()?;
         Some(body)
+    }
+
+    fn fresh(&self) -> bool {
+        now() - self.fetched < FRESH
     }
 
     fn misread(&self) -> bool {
@@ -301,8 +302,7 @@ impl Fetcher {
         if !self.hosts.busy(&host(url)) {
             return false;
         }
-        let fresh = |cached: Cached| now() - cached.fetched < FRESH;
-        !self.cached(url).is_some_and(fresh)
+        !self.cached(url).is_some_and(|cached| cached.fresh())
     }
 
     pub async fn plain(&self, url: &str) -> Option<String> {
@@ -313,11 +313,7 @@ impl Fetcher {
         if !fetchable(url) {
             return None;
         }
-        let cached = self.cached(url);
-        if let Some(cached) = cached
-            .as_ref()
-            .filter(|cached| now() - cached.fetched < FRESH)
-        {
+        if let Some(cached) = self.cached(url).filter(Cached::fresh) {
             let permit = self.pages.clone().acquire_owned().await.ok()?;
             let text = cached.text()?;
             return Some(Body {
@@ -336,7 +332,7 @@ impl Fetcher {
                 return None;
             }
             let permit = self.pages.clone().acquire_owned().await.ok()?;
-            let outcome = match self.fetch(url, cached.as_ref()).await {
+            let outcome = match self.fetch(url).await {
                 Fetched::Page(text) => {
                     turn.done(Outcome::Done);
                     return Some(Body {
@@ -358,39 +354,26 @@ impl Fetcher {
         None
     }
 
-    async fn fetch(&self, url: &str, cached: Option<&Cached>) -> Fetched {
+    async fn fetch(&self, url: &str) -> Fetched {
         let section = format!("render {}", section(url));
         if self.clearances.protects(&section) {
             let Some(body) = self.rendered(url).await.filter(|body| !thin(body)) else {
                 return Fetched::Failed;
             };
-            self.store(url, &body, "", "");
+            self.store(url, &body, "");
             return Fetched::Page(body);
         }
         if self.clearances.protects(&host(url)) {
             let Some(body) = self.clearances.get(url).await else {
                 return Fetched::Missing;
             };
-            self.store(url, &body, "", "");
+            self.store(url, &body, "");
             return Fetched::Page(body);
         }
-        let mut request = self.client.get(url);
-        if let Some(cached) = cached {
-            if !cached.etag.is_empty() {
-                request = request.header(IF_NONE_MATCH, &cached.etag);
-            }
-            if !cached.modified.is_empty() {
-                request = request.header(IF_MODIFIED_SINCE, &cached.modified);
-            }
-        }
-        let response = request.send().await.ok();
+        let response = self.client.get(url).send().await.ok();
         let status = response
             .as_ref()
             .map_or(0, |response| response.status().as_u16());
-        if let (304, Some(cached)) = (status, cached) {
-            self.touch(url);
-            return cached.text().map_or(Fetched::Missing, Fetched::Page);
-        }
         let header = |name| {
             let value = response
                 .as_ref()
@@ -398,7 +381,7 @@ impl Fetcher {
             let value = value.and_then(|value| value.to_str().ok());
             value.unwrap_or_default().to_string()
         };
-        let (etag, modified) = (header(ETAG), header(LAST_MODIFIED));
+        let modified = header(LAST_MODIFIED);
         let mitigated = header(HeaderName::from_static("cf-mitigated"));
         let server = header(SERVER);
         let retry_after = header(RETRY_AFTER).parse().ok().map(Duration::from_secs);
@@ -417,7 +400,7 @@ impl Fetcher {
             let Some(body) = self.clearances.get(url).await else {
                 return Fetched::Missing;
             };
-            self.store(url, &body, "", "");
+            self.store(url, &body, "");
             return Fetched::Page(body);
         }
         if status == 503 {
@@ -430,14 +413,14 @@ impl Fetcher {
             None => false,
         };
         if let Some(body) = body.filter(|_| !needs_browser) {
-            self.store(url, &body, &etag, &modified);
+            self.store(url, &body, &modified);
             return Fetched::Page(body);
         }
         if let Some(body) = self.rendered(url).await.filter(usable) {
             if needs_browser {
                 self.clearances.protect(&section);
             }
-            self.store(url, &body, "", "");
+            self.store(url, &body, "");
             return Fetched::Page(body);
         }
         match status {
@@ -506,38 +489,36 @@ impl Fetcher {
 
     fn cached(&self, url: &str) -> Option<Cached> {
         let cache = self.cache.lock().unwrap();
-        let sql = "SELECT body, etag, modified, fetched FROM pages WHERE url = ?";
+        let sql = "SELECT body, modified, fetched FROM pages WHERE url = ?";
         let mut select = cache.prepare_cached(sql).ok()?;
         let row = select.query_row([url], |row| {
             Ok(Cached {
                 compressed: row.get(0)?,
-                etag: row.get(1)?,
-                modified: row.get(2)?,
-                fetched: row.get(3)?,
+                modified: row.get(1)?,
+                fetched: row.get(2)?,
             })
         });
         let cached = row.optional().ok().flatten();
         cached.filter(|cached| !cached.misread())
     }
 
-    fn touch(&self, url: &str) {
-        let cache = self.cache.lock().unwrap();
-        let update = cache.prepare_cached("UPDATE pages SET fetched = ? WHERE url = ?");
-        let _ = update.and_then(|mut update| update.execute(params![now(), url]));
-    }
-
-    fn store(&self, url: &str, body: &str, etag: &str, modified: &str) {
+    fn store(&self, url: &str, body: &str, modified: &str) {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         let compressed = encoder
             .write_all(body.as_bytes())
             .and_then(|_| encoder.finish());
         let Ok(compressed) = compressed else { return };
         let cache = self.cache.lock().unwrap();
-        let sql = "INSERT OR REPLACE INTO pages VALUES (?, ?, ?, ?, ?)";
-        let values = params![url, compressed, etag, modified, now()];
+        let sql = "INSERT OR REPLACE INTO pages VALUES (?, ?, '', ?, ?)";
+        let values = params![url, compressed, modified, now()];
         let _ = cache
             .prepare_cached(sql)
             .and_then(|mut insert| insert.execute(values));
+        let sql = "DELETE FROM pages WHERE fetched < ? AND rowid IN (
+                   SELECT rowid FROM pages ORDER BY rowid LIMIT 4)";
+        let _ = cache
+            .prepare_cached(sql)
+            .and_then(|mut delete| delete.execute([now() - REMOVE_AFTER]));
     }
 }
 
@@ -833,11 +814,27 @@ mod tests {
         let _ = std::fs::remove_file(&database);
         let fetcher = Fetcher::new(&database.to_string_lossy(), "", "");
         let url = "https://isfdb.example/4242";
-        fetcher.store(url, "Mira Hollow\u{fffd}y", "", "");
+        fetcher.store(url, "Mira Hollow\u{fffd}y", "");
         assert!(fetcher.cached(url).is_none());
-        fetcher.store(url, "Mira Holloway", "", "");
+        fetcher.store(url, "Mira Holloway", "");
         assert!(fetcher.cached(url).is_some());
         std::fs::remove_file(database).unwrap();
+    }
+
+    #[test]
+    fn removes_old_pages_when_a_new_one_is_stored() {
+        let fetcher = Fetcher::new(":memory:", "", "");
+        for url in ["old", "older", "fresh"] {
+            fetcher.store(url, "Mira Holloway", "");
+        }
+        let sql = "UPDATE pages SET fetched = ? WHERE url != 'fresh'";
+        let old = now() - REMOVE_AFTER - 1;
+        fetcher.cache.lock().unwrap().execute(sql, [old]).unwrap();
+        fetcher.store("new", "Ada Quill", "");
+        let stored = |url: &&str| fetcher.cached(url).is_some();
+        let mut left = vec!["old", "older", "fresh", "new"];
+        left.retain(stored);
+        assert_eq!(left, ["fresh", "new"]);
     }
 
     #[test]
