@@ -181,8 +181,7 @@ impl Service {
                     format!("{host} {pages}/min {waiting} waiting")
                 })
                 .collect();
-            let waiting = self.queue.waiting();
-            eprintln!("metrics: queue {waiting}, pages {}", hosts.join(", "));
+            eprintln!("metrics: pages {}", hosts.join(", "));
         }
     }
 

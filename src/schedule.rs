@@ -147,14 +147,6 @@ impl Queue {
         });
     }
 
-    pub fn waiting(&self) -> i64 {
-        let connection = self.connection.lock().unwrap();
-        let sql = "SELECT count(*) FROM queue WHERE claimed = 0 AND done IS NULL";
-        connection
-            .query_row(sql, [], |row| row.get(0))
-            .unwrap_or_default()
-    }
-
     pub fn state(&self, key: &str) -> String {
         let connection = self.connection.lock().unwrap();
         let value =

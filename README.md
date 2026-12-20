@@ -211,11 +211,11 @@ and one line in `sites::all()`.
 
 The service is made for a small shared box: two runtime threads at a lower CPU
 priority, at most 32 pages held in memory at once, pages cached gzip-compressed in SQLite
-(WAL, prepared statements, claims in batches). Every minute it logs the queue size and
-pages per minute of each host:
+(WAL, prepared statements, claims in batches). Every minute it logs the pages per
+minute of each host:
 
 ```
-metrics: queue 8497463, pages www.wikidata.org 58/min, www.goodreads.com 31/min
+metrics: pages www.wikidata.org 58/min, www.goodreads.com 31/min
 ```
 
 The plain client is reqwest with rustls. Clients that copy a browser's TLS fingerprint
