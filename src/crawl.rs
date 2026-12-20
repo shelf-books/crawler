@@ -29,6 +29,10 @@ const RETIRE: [&str; 2] = [
     "DELETE FROM records WHERE target = ?2 AND site = ?3 AND kind = ?4 AND id = ?5",
 ];
 
+const SERIES_AS_BOOKS: &str = "SELECT target, site, kind, id FROM records AS book
+    WHERE kind = 'book' AND EXISTS (SELECT 1 FROM records WHERE site = book.site
+        AND kind = 'series' AND id = book.id AND target = book.target)";
+
 type Key = (String, String, String);
 
 const COLUMNS: [&str; 2] = [
@@ -207,8 +211,17 @@ fn misplaced_records(records: &Connection) -> rusqlite::Result<Vec<(String, Key)
     Ok(found)
 }
 
+fn series_as_books(records: &Connection) -> rusqlite::Result<Vec<(String, Key)>> {
+    let mut select = records.prepare(SERIES_AS_BOOKS)?;
+    let rows = select.query_map([], |row| {
+        Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?)))
+    })?;
+    rows.collect()
+}
+
 pub fn recheck(records: &mut Connection) -> rusqlite::Result<usize> {
-    let misplaced = misplaced_records(records)?;
+    let mut misplaced = misplaced_records(records)?;
+    misplaced.extend(series_as_books(records)?);
     let transaction = records.transaction()?;
     for (reference, key) in &misplaced {
         retire(&transaction, reference, std::slice::from_ref(key))?;
@@ -404,6 +417,38 @@ mod tests {
         assert_eq!(
             removed,
             r#"[{"field":"rating","value":"8.1","detail":"10"}]"#
+        );
+    }
+
+    #[test]
+    fn a_series_is_no_book_as_well() {
+        let mut records = open_records(":memory:");
+        let target = Target {
+            kind: Kind::Book,
+            id: 7,
+            name: "The Glass Orchard".into(),
+            names: Vec::new(),
+            author: String::new(),
+            authors: Vec::new(),
+            born: 0,
+            language: "en".into(),
+            links: Vec::new(),
+        };
+        let entity = |kind, id| {
+            let mut entity = Entity::new(kind, id, "https://fantlab.example");
+            entity.add("title", "Orchards", "");
+            entity
+        };
+        let found = [
+            entity(Kind::Book, "1"),
+            entity(Kind::Series, "1"),
+            entity(Kind::Book, "2"),
+        ];
+        save(&mut records, "fantlab", &target, &found, "").unwrap();
+        let key = ("fantlab".into(), "book".into(), "1".into());
+        assert_eq!(
+            series_as_books(&records).unwrap(),
+            [("book:7".to_string(), key)]
         );
     }
 
