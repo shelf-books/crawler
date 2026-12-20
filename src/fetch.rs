@@ -425,13 +425,18 @@ impl Fetcher {
         }
         let challenged = body.as_deref().is_some_and(crate::browser::challenge);
         let usable = |body: &String| !thin(body);
-        let plain = |body: &String| !challenged && status != 202 && usable(body);
-        if let Some(body) = body.filter(plain) {
+        let needs_browser = match &body {
+            Some(body) => challenged || status == 202 || !usable(body),
+            None => false,
+        };
+        if let Some(body) = body.filter(|_| !needs_browser) {
             self.store(url, &body, &etag, &modified);
             return Fetched::Page(body);
         }
         if let Some(body) = self.rendered(url).await.filter(usable) {
-            self.clearances.protect(&section);
+            if needs_browser {
+                self.clearances.protect(&section);
+            }
             self.store(url, &body, "", "");
             return Fetched::Page(body);
         }
