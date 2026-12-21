@@ -12,7 +12,7 @@ use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{HeaderName, LAST_MODIFIED, RETRY_AFTER, SERVER};
 use reqwest::{Client, Response, Url};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
@@ -107,7 +107,8 @@ pub struct Fetcher {
 }
 
 pub fn open_database(path: &str) -> rusqlite::Result<Connection> {
-    let connection = Connection::open(path)?;
+    let mut connection = Connection::open(path)?;
+    connection.set_transaction_behavior(TransactionBehavior::Immediate);
     connection.execute_batch(PRAGMAS)?;
     Ok(connection)
 }

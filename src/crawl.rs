@@ -336,8 +336,13 @@ impl Crawler {
                 let page = accepted(&target, name, page, &detached);
                 let modified = self.fetcher.modified(address(url));
                 let mut records = self.records.lock().unwrap();
-                let stored = save(&mut records, name, &target, &page.entities, &modified);
-                saved += stored.unwrap_or_default();
+                match save(&mut records, name, &target, &page.entities, &modified) {
+                    Ok(count) => saved += count,
+                    Err(error) => {
+                        eprintln!("saving {url} failed: {error}");
+                        complete = false;
+                    }
+                }
                 for entity in &page.entities {
                     kept.insert((
                         name.into(),
@@ -415,6 +420,39 @@ mod tests {
             removed,
             r#"[{"field":"rating","value":"8.1","detail":"10"}]"#
         );
+    }
+
+    #[test]
+    fn saving_waits_for_another_writer() {
+        let database = std::env::temp_dir().join("crawler-writers-test.db");
+        let _ = std::fs::remove_file(&database);
+        let path = database.to_str().unwrap();
+        let (mut records, mut other) = (open_records(path), open_records(path));
+        let target = Target {
+            kind: Kind::Book,
+            id: 7,
+            name: "The Glass Orchard".into(),
+            names: Vec::new(),
+            author: "Mira Holloway".into(),
+            authors: Vec::new(),
+            born: 0,
+            language: "en".into(),
+            links: Vec::new(),
+        };
+        let mut book = Entity::new(Kind::Book, "4242", "https://isfdb.example/4242");
+        book.add("title", "The Glass Orchard", "");
+        let writing = other.transaction().unwrap();
+        let insert = "INSERT INTO history VALUES ('', '', '', '', '', 0)";
+        writing.execute(insert, []).unwrap();
+        let saved = std::thread::scope(|scope| {
+            let saving =
+                scope.spawn(|| save(&mut records, "isfdb", &target, &[book], ""));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            writing.commit().unwrap();
+            saving.join().unwrap()
+        });
+        assert_eq!(saved, Ok(1));
+        std::fs::remove_file(database).unwrap();
     }
 
     #[test]
