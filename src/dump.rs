@@ -1,5 +1,5 @@
 use crate::crawl::recheck;
-use crate::fetch::now;
+use crate::fetch::{now, open_database};
 use crate::sites::Kind;
 use crate::suspects::{self, Report, Suspect, suspects};
 use crate::verify::{CHANGED, CONFLICT, MODIFIED, derived, expected, verify};
@@ -343,7 +343,7 @@ fn save_missing(connection: &mut Connection, missing: &[((Kind, u32), usize)]) {
 
 pub fn run(database: &str, output: &Path, catalogue: &str) -> io::Result<PathBuf> {
     let connection = Connection::open(database).map_err(io::Error::other)?;
-    let mut writer = Connection::open(database).map_err(io::Error::other)?;
+    let mut writer = open_database(database).map_err(io::Error::other)?;
     writer
         .busy_timeout(std::time::Duration::from_secs(30))
         .map_err(io::Error::other)?;

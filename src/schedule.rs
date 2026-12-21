@@ -1,4 +1,4 @@
-use crate::fetch::now;
+use crate::fetch::{now, open_database};
 use crate::sites::{Kind, Target};
 use rusqlite::{Connection, params};
 use std::collections::{HashMap, VecDeque};
@@ -18,9 +18,6 @@ const BREAK_AFTER: u32 = 6;
 const BREAK_FOR: Duration = Duration::from_secs(3600);
 
 const SCHEMA: &str = "
-PRAGMA journal_mode = WAL;
-PRAGMA busy_timeout = 10000;
-PRAGMA synchronous = NORMAL;
 CREATE TABLE IF NOT EXISTS queue (
     kind TEXT NOT NULL, id INTEGER NOT NULL, priority INTEGER NOT NULL,
     target TEXT NOT NULL, done INTEGER, claimed INTEGER NOT NULL DEFAULT 0,
@@ -37,7 +34,7 @@ pub struct Queue {
 
 impl Queue {
     pub fn open(path: &str) -> Queue {
-        let connection = Connection::open(path).expect("open database");
+        let connection = open_database(path).expect("open database");
         connection.execute_batch(SCHEMA).expect("queue schema");
         let missing = "ALTER TABLE queue ADD COLUMN missing INTEGER NOT NULL DEFAULT 0";
         let _ = connection.execute(missing, []);

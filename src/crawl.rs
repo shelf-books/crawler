@@ -1,5 +1,5 @@
 use crate::edits::{Detached, removed};
-use crate::fetch::{Fetcher, now};
+use crate::fetch::{Fetcher, now, open_database};
 use crate::identity::fits;
 use crate::sites::{self, Entity, Fact, Kind, Page, Site, Target};
 use futures::StreamExt;
@@ -11,9 +11,6 @@ use std::sync::{Mutex, RwLock};
 const ROUNDS: usize = 3;
 
 const SCHEMA: &str = "
-PRAGMA journal_mode = WAL;
-PRAGMA busy_timeout = 10000;
-PRAGMA synchronous = NORMAL;
 CREATE TABLE IF NOT EXISTS records (
     site TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, url TEXT NOT NULL,
     target TEXT NOT NULL, facts TEXT NOT NULL, fetched INTEGER NOT NULL,
@@ -41,7 +38,7 @@ const COLUMNS: [&str; 2] = [
 ];
 
 pub fn open_records(database: &str) -> Connection {
-    let records = Connection::open(database).expect("open database");
+    let records = open_database(database).expect("open database");
     records.execute_batch(SCHEMA).expect("records schema");
     for column in COLUMNS {
         let _ = records.execute(column, []);

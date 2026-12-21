@@ -37,6 +37,12 @@ const RESOLVERS_USED: usize = 6;
 const ATTEMPTS: usize = 3;
 const PAGES_IN_MEMORY: usize = 32;
 const BROWSER_IDLE: Duration = Duration::from_secs(300);
+const PRAGMAS: &str = "
+PRAGMA busy_timeout = 10000;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA journal_size_limit = 134217728;
+";
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Robots {
@@ -98,6 +104,12 @@ pub struct Fetcher {
     browser_program: String,
     browser: Mutex<Option<(Arc<Browser>, Instant)>>,
     clearances: Clearances,
+}
+
+pub fn open_database(path: &str) -> rusqlite::Result<Connection> {
+    let connection = Connection::open(path)?;
+    connection.execute_batch(PRAGMAS)?;
+    Ok(connection)
 }
 
 pub fn now() -> i64 {
@@ -264,12 +276,10 @@ impl Fetcher {
             }))
             .build()
             .expect("http client");
-        let cache = Connection::open(database).expect("open database");
+        let cache = open_database(database).expect("open database");
         cache
             .execute_batch(
-                "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 10000;
-                PRAGMA synchronous = NORMAL;
-                CREATE TABLE IF NOT EXISTS pages (
+                "CREATE TABLE IF NOT EXISTS pages (
                     url TEXT PRIMARY KEY, body BLOB NOT NULL, etag TEXT NOT NULL,
                     modified TEXT NOT NULL, fetched INTEGER NOT NULL);",
             )
@@ -509,16 +519,18 @@ impl Fetcher {
             .and_then(|_| encoder.finish());
         let Ok(compressed) = compressed else { return };
         let cache = self.cache.lock().unwrap();
-        let sql = "INSERT OR REPLACE INTO pages VALUES (?, ?, '', ?, ?)";
+        let insert = "INSERT OR REPLACE INTO pages VALUES (?, ?, '', ?, ?)";
         let values = params![url, compressed, modified, now()];
-        let _ = cache
-            .prepare_cached(sql)
-            .and_then(|mut insert| insert.execute(values));
-        let sql = "DELETE FROM pages WHERE fetched < ? AND rowid IN (
+        let delete = "DELETE FROM pages WHERE fetched < ? AND rowid IN (
                    SELECT rowid FROM pages ORDER BY rowid LIMIT 4)";
-        let _ = cache
-            .prepare_cached(sql)
+        let stored = cache
+            .prepare_cached(insert)
+            .and_then(|mut insert| insert.execute(values))
+            .and_then(|_| cache.prepare_cached(delete))
             .and_then(|mut delete| delete.execute([now() - REMOVE_AFTER]));
+        if let Err(error) = stored {
+            eprintln!("storing {url} failed: {error}");
+        }
     }
 }
 
@@ -676,11 +688,10 @@ pub fn cloudflare_challenge(
 
 impl Clearances {
     pub fn new(database: &str, program: &str, client: Client) -> Clearances {
-        let connection = Connection::open(database).expect("open database");
+        let connection = open_database(database).expect("open database");
         connection
             .execute_batch(
-                "PRAGMA busy_timeout = 10000;
-                CREATE TABLE IF NOT EXISTS clearances (
+                "CREATE TABLE IF NOT EXISTS clearances (
                     host TEXT PRIMARY KEY, clearance TEXT);
                 CREATE TABLE IF NOT EXISTS protected (host TEXT PRIMARY KEY);",
             )
@@ -835,6 +846,23 @@ mod tests {
         let mut left = vec!["old", "older", "fresh", "new"];
         left.retain(stored);
         assert_eq!(left, ["fresh", "new"]);
+    }
+
+    #[test]
+    fn shrinks_the_write_ahead_log_after_a_large_transaction() {
+        let database = std::env::temp_dir().join("crawler-log-test.db");
+        let log = database.with_extension("db-wal");
+        let _ = std::fs::remove_file(&database);
+        let connection = open_database(database.to_str().unwrap()).unwrap();
+        let size = || std::fs::metadata(&log).unwrap().len();
+        let large = "CREATE TABLE large AS SELECT zeroblob(140000000)";
+        connection.execute_batch(large).unwrap();
+        assert!(size() > 134_217_728);
+        let next = "PRAGMA wal_checkpoint; CREATE TABLE next (id INTEGER)";
+        connection.execute_batch(next).unwrap();
+        assert_eq!(size(), 134_217_728);
+        drop(connection);
+        std::fs::remove_file(database).unwrap();
     }
 
     #[test]
