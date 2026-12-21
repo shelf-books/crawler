@@ -186,7 +186,7 @@ and one line in `sites::all()`.
 - robots.txt is read per origin and read again after a day, so changes are obeyed at run
   time; its `Allow` and `Disallow` rules for `*` and `shelf-crawler` are obeyed, and so is
   `Crawl-delay` (capped at 30 s). As in RFC 9309, a robots.txt that answers 4xx allows
-  everything, while 429, 5xx or no answer closes the origin for an hour.
+  everything, while 429 or 5xx closes the origin for an hour and no answer for a minute.
 - One request at a time per host and at least 1 s between them. Each host has its own
   queue served in turn, so a slow host never holds up the others. Up to
   `CRAWLER_PARALLEL` targets are crawled at once, so many hosts are kept busy.

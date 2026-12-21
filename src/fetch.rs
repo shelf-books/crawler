@@ -28,6 +28,7 @@ pub const AGENT: &str = concat!(
 const MIN_DELAY: Duration = Duration::from_secs(1);
 const ROBOTS_FRESH: Duration = Duration::from_secs(86_400);
 const ROBOTS_RETRY: Duration = Duration::from_secs(3600);
+const ROBOTS_UNREACHABLE: Duration = Duration::from_secs(60);
 const MAX_DELAY: Duration = Duration::from_secs(30);
 const FRESH: i64 = 7 * 86400;
 const REMOVE_AFTER: i64 = FRESH + 3600;
@@ -451,9 +452,10 @@ impl Fetcher {
         }
         let response = self.client.get(format!("{origin}/robots.txt")).send().await;
         let (status, text) = match response {
-            Ok(response) => (Some(response.status().as_u16()), read_text(response).await),
+            Ok(response) => (Some(response.status().as_u16()), read_body(response).await),
             Err(_) => (None, None),
         };
+        let status = status.filter(|status| *status != 200 || text.is_some());
         let (robots, fresh) = robots_answer(status, &text.unwrap_or_default());
         let until = Instant::now() + fresh;
         self.robots
@@ -608,7 +610,7 @@ pub fn robots_answer(status: Option<u16>, text: &str) -> (Robots, Duration) {
                 disallowed: vec!["/".into()],
                 ..Robots::default()
             };
-            (closed, ROBOTS_RETRY)
+            (closed, status.map_or(ROBOTS_UNREACHABLE, |_| ROBOTS_RETRY))
         }
     }
 }
@@ -914,10 +916,14 @@ mod tests {
         let (missing, fresh) = robots_answer(Some(404), "");
         assert!(allowed(&missing, page));
         assert_eq!(fresh, ROBOTS_FRESH);
-        for status in [Some(429), Some(503), None] {
+        for (status, retry) in [
+            (Some(429), ROBOTS_RETRY),
+            (Some(503), ROBOTS_RETRY),
+            (None, ROBOTS_UNREACHABLE),
+        ] {
             let (closed, fresh) = robots_answer(status, "");
             assert!(!allowed(&closed, page));
-            assert_eq!(fresh, ROBOTS_RETRY);
+            assert_eq!(fresh, retry);
         }
         let (read, _) = robots_answer(Some(200), "User-agent: *\nDisallow: /book\n");
         assert!(!allowed(&read, page));
