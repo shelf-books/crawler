@@ -37,6 +37,7 @@ const THIN_PAGE: usize = 600;
 const RESOLVERS_USED: usize = 6;
 const ATTEMPTS: usize = 3;
 const PAGES_IN_MEMORY: usize = 32;
+const RENDER_FOR: Duration = Duration::from_secs(3600);
 const BROWSER_IDLE: Duration = Duration::from_secs(300);
 const PRAGMAS: &str = "
 PRAGMA busy_timeout = 10000;
@@ -104,6 +105,7 @@ pub struct Fetcher {
     cache: Mutex<Connection>,
     browser_program: String,
     browser: Mutex<Option<(Arc<Browser>, Instant)>>,
+    rendered_until: Mutex<HashMap<String, Instant>>,
     clearances: Clearances,
 }
 
@@ -294,6 +296,7 @@ impl Fetcher {
             cache: Mutex::new(cache),
             browser_program: browser_program.into(),
             browser: Mutex::default(),
+            rendered_until: Mutex::default(),
             clearances: Clearances::new(database, browser_program, client),
         }
     }
@@ -367,8 +370,8 @@ impl Fetcher {
     }
 
     async fn fetch(&self, url: &str) -> Fetched {
-        let section = format!("render {}", section(url));
-        if self.clearances.protects(&section) {
+        let section = section(url);
+        if self.needs_rendering(&section) {
             let Some(body) = self.rendered(url).await.filter(|body| !thin(body)) else {
                 return Fetched::Failed;
             };
@@ -430,7 +433,8 @@ impl Fetcher {
         }
         if let Some(body) = self.rendered(url).await.filter(usable) {
             if needs_browser {
-                self.clearances.protect(&section);
+                let until = Instant::now() + RENDER_FOR;
+                self.rendered_until.lock().unwrap().insert(section, until);
             }
             self.store(url, &body, "");
             return Fetched::Page(body);
@@ -439,6 +443,13 @@ impl Fetcher {
             0 | 403 | 500.. => Fetched::Failed,
             _ => Fetched::Missing,
         }
+    }
+
+    fn needs_rendering(&self, section: &str) -> bool {
+        let rendered_until = self.rendered_until.lock().unwrap();
+        rendered_until
+            .get(section)
+            .is_some_and(|until| Instant::now() < *until)
     }
 
     async fn robots(&self, url: &str) -> Robots {
@@ -696,7 +707,8 @@ impl Clearances {
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS clearances (
                     host TEXT PRIMARY KEY, clearance TEXT);
-                CREATE TABLE IF NOT EXISTS protected (host TEXT PRIMARY KEY);",
+                CREATE TABLE IF NOT EXISTS protected (host TEXT PRIMARY KEY);
+                DELETE FROM protected WHERE host LIKE 'render %';",
             )
             .expect("clearance tables");
         let protected = connection
