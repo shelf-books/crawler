@@ -126,6 +126,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "books"
+version = "0.1.0"
+source = "git+https://github.com/shelf-books/catalogue#98ee5b3b3b2eff2eec5b847ae3fb8cef549bb92f"
+dependencies = [
+ "bytemuck",
+ "libc",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+ "zstd",
+]
+
+[[package]]
 name = "brotli"
 version = "9.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -181,8 +194,9 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "catalogue"
 version = "0.1.0"
-source = "git+https://github.com/shelf-books/catalogue#0320c113b978783e4854063151fbc8cc67290f44"
+source = "git+https://github.com/shelf-books/catalogue#98ee5b3b3b2eff2eec5b847ae3fb8cef549bb92f"
 dependencies = [
+ "books",
  "bytemuck",
  "flate2",
  "libc",
@@ -1532,7 +1546,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1785,7 +1799,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

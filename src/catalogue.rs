@@ -6,6 +6,8 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 
+/// Works from this number on come from libraries, not from Open Library.
+const LIBRARY_WORKS: u32 = 1_000_000_000;
 const RELEASE_EVERY: usize = 10_000;
 const ISBN_LINKS: usize = 3;
 const NAMES: usize = 32;
@@ -21,13 +23,14 @@ pub fn release(directory: &Path) -> std::io::Result<String> {
     Ok(index.release)
 }
 
-fn identifiers(details: &Details) -> Vec<String> {
+/// The identifiers of a work's record and its own Open Library id, which it leaves out.
+fn identifiers(details: &Details, work: u32) -> Vec<String> {
     let mut cursor = Cursor(&details.extras);
     cursor.pairs();
-    let texts = cursor.texts().into_iter();
-    texts
-        .filter(|identifier| identifier.contains(':'))
-        .collect()
+    let own = (work < LIBRARY_WORKS).then(|| format!("ol:OL{work}W"));
+    let stated = cursor.texts().into_iter();
+    let stated = stated.filter(|link| link.contains(':') && Some(link) != own.as_ref());
+    own.clone().into_iter().chain(stated).collect()
 }
 
 fn isbn_links(details: &Details) -> impl Iterator<Item = String> + '_ {
@@ -202,7 +205,10 @@ pub fn each_target(
         let found = work.iter().map(|edition| details(edition.row as usize));
         let found: Vec<Details> =
             found.map(|record| Details::unpacked(&record)).collect();
-        let links = majority(found.iter().flat_map(identifiers));
+        let works = work.iter().map(|edition| rows[edition.row as usize].work);
+        let linked = found.iter().zip(works);
+        let links =
+            majority(linked.flat_map(|(details, work)| identifiers(details, work)));
         let (name, names) = most_common(work.iter().flat_map(titles));
         let book = Target {
             kind: Kind::Book,
@@ -269,7 +275,8 @@ mod tests {
         };
         let links: Vec<String> = isbn_links(&details).collect();
         assert_eq!(links, ["isbn:9780306406157"]);
-        assert!(identifiers(&Details::default()).is_empty());
+        assert_eq!(identifiers(&Details::default(), 7), ["ol:OL7W"]);
+        assert!(identifiers(&Details::default(), LIBRARY_WORKS).is_empty());
     }
 
     #[test]
