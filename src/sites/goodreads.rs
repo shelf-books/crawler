@@ -36,14 +36,14 @@ impl Site for Goodreads {
     }
 
     fn parse(&self, url: &str, body: &str) -> Page {
-        let document = Html::parse_document(body);
         if url.contains("/author/") {
+            let document = Html::parse_document(body);
             return Page {
                 entities: vec![author(url, document.root_element())],
                 links: Vec::new(),
             };
         }
-        let entities = book(document.root_element());
+        let entities = book(&state(body));
         let authors = entities.iter().filter(|entity| entity.kind == Kind::Author);
         let links = authors.map(|author| format!("goodreads-author:{}", author.id));
         let books = entities.iter().filter(|entity| entity.kind == Kind::Book);
@@ -62,12 +62,17 @@ fn time(value: &Value) -> String {
     value.as_i64().map(millis_date).unwrap_or_default()
 }
 
-fn book(root: ElementRef) -> Vec<Entity> {
-    let script = first_text(root, "script#__NEXT_DATA__").unwrap_or_default();
-    let Ok(data) = serde_json::from_str::<Value>(&script) else {
-        return Vec::new();
-    };
-    let state = &data["props"]["pageProps"]["apolloState"];
+fn state(body: &str) -> Value {
+    let read = |json: &str| serde_json::from_str::<Value>(json).unwrap_or_default();
+    if body.starts_with('{') {
+        return read(body)["pageProps"]["apolloState"].take();
+    }
+    let document = Html::parse_document(body);
+    let script = first_text(document.root_element(), "script#__NEXT_DATA__");
+    read(&script.unwrap_or_default())["props"]["pageProps"]["apolloState"].take()
+}
+
+fn book(state: &Value) -> Vec<Entity> {
     let Some(entries) = state.as_object() else {
         return Vec::new();
     };
@@ -330,6 +335,10 @@ mod tests {
         }}}}"#;
         let html = format!(r#"<script id="__NEXT_DATA__">{state}</script>"#);
         let page = Goodreads.parse("https://www.goodreads.com/book/show/77", &html);
+        let data = state.strip_prefix(r#"{"props": "#).unwrap();
+        let data = data.strip_suffix('}').unwrap();
+        let read = Goodreads.parse("https://www.goodreads.com/book/show/77", data);
+        assert_eq!(read.entities, page.entities);
         let book = &page.entities[0];
         assert_eq!(book.id, "77");
         assert!(book.has("title", "The Glass Orchard (Orchards, #1)", "en"));

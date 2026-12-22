@@ -197,6 +197,10 @@ and one line in `sites::all()`.
   a time as new ones are stored.
 - At most 4 MiB per page; only http(s) on default ports and host names that resolve to
   public addresses, redirects included.
+- Goodreads books are read from the JSON that its own pages load
+  (`/_next/data/<build>/book/show/<id>.json`, a few KB instead of 150 KB or more). The build
+  number comes from the last whole page; without it, or when the JSON is refused, the page
+  itself is fetched.
 - A headless Chromium is started only for pages that a plain request cannot get (403 or
   almost empty answers, as with pages that need JavaScript). It uses the same
   User-Agent, loads no images, fonts or media, opens at most two tabs and is closed after

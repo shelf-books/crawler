@@ -10,7 +10,7 @@ use hickory_resolver::config::ServerOrderingStrategy;
 use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::{HeaderName, LAST_MODIFIED, RETRY_AFTER, SERVER};
+use reqwest::header::{HeaderName, LAST_MODIFIED, LOCATION, RETRY_AFTER, SERVER};
 use reqwest::{Client, Response, Url};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
@@ -37,6 +37,7 @@ const THIN_PAGE: usize = 600;
 const RESOLVERS_USED: usize = 6;
 const ATTEMPTS: usize = 3;
 const PAGES_IN_MEMORY: usize = 32;
+const GOODREADS: &str = "https://www.goodreads.com";
 const RENDER_FOR: Duration = Duration::from_secs(3600);
 const BROWSER_IDLE: Duration = Duration::from_secs(300);
 const PRAGMAS: &str = "
@@ -106,6 +107,7 @@ pub struct Fetcher {
     browser_program: String,
     browser: Mutex<Option<(Arc<Browser>, Instant)>>,
     rendered_until: Mutex<HashMap<String, Instant>>,
+    goodreads_build: Mutex<Option<String>>,
     clearances: Clearances,
 }
 
@@ -272,7 +274,9 @@ impl Fetcher {
             .http2_adaptive_window(true)
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 let safe = fetchable(attempt.url().as_str());
-                if safe && attempt.previous().len() < 5 {
+                let from = attempt.previous().last().map_or("", Url::path);
+                let found = from.starts_with("/book/isbn/");
+                if safe && !found && attempt.previous().len() < 5 {
                     attempt.follow()
                 } else {
                     attempt.stop()
@@ -297,6 +301,7 @@ impl Fetcher {
             browser_program: browser_program.into(),
             browser: Mutex::default(),
             rendered_until: Mutex::default(),
+            goodreads_build: Mutex::default(),
             clearances: Clearances::new(database, browser_program, client),
         }
     }
@@ -347,7 +352,7 @@ impl Fetcher {
                 return None;
             }
             let permit = self.pages.clone().acquire_owned().await.ok()?;
-            let outcome = match self.fetch(url).await {
+            let outcome = match self.fetch(url, &robots).await {
                 Fetched::Page(text) => {
                     turn.done(Outcome::Done);
                     return Some(Body {
@@ -369,20 +374,82 @@ impl Fetcher {
         None
     }
 
-    async fn fetch(&self, url: &str) -> Fetched {
+    async fn fetch(&self, url: &str, robots: &Robots) -> Fetched {
+        let page = match self.goodreads_page(url).await {
+            Ok(page) => page,
+            Err(fetched) => return fetched,
+        };
+        if let Some(body) = self.goodreads_data(&page, robots).await {
+            self.store(url, &body, "");
+            return Fetched::Page(body);
+        }
+        let fetched = self.fetch_page(&page, url).await;
+        if let Fetched::Page(body) = &fetched
+            && let Some(build) = goodreads_build(&page, body)
+        {
+            *self.goodreads_build.lock().unwrap() = Some(build);
+        }
+        fetched
+    }
+
+    async fn goodreads_page(&self, url: &str) -> Result<String, Fetched> {
+        let lookups = format!("{GOODREADS}/book/isbn/");
+        if !url.starts_with(&lookups) || self.needs_rendering(&lookups) {
+            return Ok(url.into());
+        }
+        let Ok(response) = self.client.get(url).send().await else {
+            return Err(Fetched::Failed);
+        };
+        let page = response.headers().get(LOCATION);
+        let page = page.and_then(|page| page.to_str().ok()).unwrap_or_default();
+        match response.status().as_u16() {
+            301 if goodreads_book(page).is_some() => Ok(page.into()),
+            301 | 404 => Err(Fetched::Missing),
+            429 => Err(Fetched::Slowed(None)),
+            _ => {
+                self.render_for_a_while(lookups);
+                Ok(url.into())
+            }
+        }
+    }
+
+    async fn goodreads_data(&self, page: &str, robots: &Robots) -> Option<String> {
+        let book = goodreads_book(page)?;
+        let build = self.goodreads_build.lock().unwrap().clone()?;
+        let address = format!(
+            "{GOODREADS}/_next/data/{build}/book/show/{book}.json?book_id={book}"
+        );
+        let section = section(&address);
+        if self.needs_rendering(&section) || !allowed(robots, &address) {
+            return None;
+        }
+        let response = self.client.get(address).send().await.ok()?;
+        match response.status().as_u16() {
+            200 => {}
+            404 => return self.goodreads_build.lock().unwrap().take().and(None),
+            _ => {
+                self.render_for_a_while(section);
+                return None;
+            }
+        }
+        let body = read_text(response).await?;
+        body.contains("apolloState").then_some(body)
+    }
+
+    async fn fetch_page(&self, url: &str, stored_as: &str) -> Fetched {
         let section = section(url);
         if self.needs_rendering(&section) {
             let Some(body) = self.rendered(url).await.filter(|body| !thin(body)) else {
                 return Fetched::Failed;
             };
-            self.store(url, &body, "");
+            self.store(stored_as, &body, "");
             return Fetched::Page(body);
         }
         if self.clearances.protects(&host(url)) {
             let Some(body) = self.clearances.get(url).await else {
                 return Fetched::Missing;
             };
-            self.store(url, &body, "");
+            self.store(stored_as, &body, "");
             return Fetched::Page(body);
         }
         let response = self.client.get(url).send().await.ok();
@@ -415,7 +482,7 @@ impl Fetcher {
             let Some(body) = self.clearances.get(url).await else {
                 return Fetched::Missing;
             };
-            self.store(url, &body, "");
+            self.store(stored_as, &body, "");
             return Fetched::Page(body);
         }
         if status == 503 {
@@ -428,21 +495,25 @@ impl Fetcher {
             None => false,
         };
         if let Some(body) = body.filter(|_| !needs_browser) {
-            self.store(url, &body, &modified);
+            self.store(stored_as, &body, &modified);
             return Fetched::Page(body);
         }
         if let Some(body) = self.rendered(url).await.filter(usable) {
             if needs_browser {
-                let until = Instant::now() + RENDER_FOR;
-                self.rendered_until.lock().unwrap().insert(section, until);
+                self.render_for_a_while(section);
             }
-            self.store(url, &body, "");
+            self.store(stored_as, &body, "");
             return Fetched::Page(body);
         }
         match status {
             0 | 403 | 500.. => Fetched::Failed,
             _ => Fetched::Missing,
         }
+    }
+
+    fn render_for_a_while(&self, section: String) {
+        let until = Instant::now() + RENDER_FOR;
+        self.rendered_until.lock().unwrap().insert(section, until);
     }
 
     fn needs_rendering(&self, section: &str) -> bool {
@@ -585,6 +656,20 @@ fn decode(bytes: Vec<u8>) -> String {
         Err(error) => decode(bytes[..error.valid_up_to()].to_vec()),
         Ok(text) => text.into(),
     }
+}
+
+fn goodreads_book(page: &str) -> Option<&str> {
+    let book = page.strip_prefix(GOODREADS)?.strip_prefix("/book/show/")?;
+    let id = book
+        .split(|character: char| !character.is_ascii_digit())
+        .next()?;
+    (!id.is_empty()).then_some(id)
+}
+
+fn goodreads_build(page: &str, body: &str) -> Option<String> {
+    page.strip_prefix(GOODREADS)?.strip_prefix("/book/")?;
+    let (_, build) = body.split_once("\"buildId\":\"")?;
+    build.split('"').next().map(String::from)
 }
 
 fn thin(body: &str) -> bool {
@@ -809,6 +894,16 @@ impl Clearances {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn reads_goodreads_addresses_and_builds() {
+        let page = format!("{GOODREADS}/book/show/77.The_Glass_Orchard");
+        assert_eq!(goodreads_book(&page), Some("77"));
+        assert_eq!(goodreads_book(&format!("{GOODREADS}/author/show/5")), None);
+        let body = r#"{"buildId":"xYz_1","page":"/book/show/[book_id]"}"#;
+        assert_eq!(goodreads_build(&page, body).as_deref(), Some("xYz_1"));
+        assert_eq!(goodreads_build("https://example.org/", body), None);
+    }
 
     #[test]
     fn reads_windows_1252_and_cut_utf8_pages() {
