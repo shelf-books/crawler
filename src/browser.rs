@@ -12,7 +12,10 @@ use tokio::sync::{Semaphore, oneshot};
 
 const TABS: usize = 2;
 const PAGE_TIMEOUT: Duration = Duration::from_secs(25);
-const SETTLE: Duration = Duration::from_millis(800);
+const SETTLED_PAGE: &str = "new Promise(done => {
+    if (document.readyState != 'complete') return done('');
+    setTimeout(() => done(document.documentElement.outerHTML), 800);
+})";
 const BLOCKED: [&str; 14] = [
     "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.avif", "*.svg", "*.ico", "*.woff",
     "*.woff2", "*.ttf", "*.mp4", "*.webm", "*.mp3",
@@ -179,38 +182,24 @@ impl Browser {
         self.call(session, "Page.navigate", json!({"url": url}))
             .await?;
         let started = Instant::now();
-        let evaluate = |expression: &str| {
-            self.call(
-                session,
-                "Runtime.evaluate",
-                json!({
-                    "expression": expression,
-                    "returnByValue": true
-                }),
-            )
-        };
         while started.elapsed() < PAGE_TIMEOUT {
-            let state = evaluate("document.readyState").await?;
-            if state["result"]["value"] == "complete" {
-                break;
-            }
             tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-        tokio::time::sleep(SETTLE).await;
-        loop {
-            let html = evaluate("document.documentElement.outerHTML").await?;
-            let html = html["result"]["value"].as_str()?.to_string();
+            let read = json!({
+                "expression": SETTLED_PAGE,
+                "awaitPromise": true,
+                "returnByValue": true
+            });
+            let page = self.call(session, "Runtime.evaluate", read).await;
+            let page = page.unwrap_or_default();
+            let html = page["result"]["value"].as_str().unwrap_or_default();
             if html.contains("main-frame-error") {
                 return None;
             }
-            if !challenge(&html) {
-                return Some(html);
+            if !html.is_empty() && !challenge(html) {
+                return Some(html.into());
             }
-            if started.elapsed() > PAGE_TIMEOUT {
-                return None;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
         }
+        None
     }
 }
 
