@@ -52,7 +52,7 @@ impl Queue {
         let transaction = connection.transaction()?;
         let mut changed = 0;
         let mut failure = None;
-        let mut seeded = Vec::new();
+        let mut seeded = Seeded::new();
         {
             let mut insert = transaction.prepare(
                 "INSERT INTO queue (kind, id, priority, target) VALUES (?, ?, ?, ?)
@@ -62,7 +62,7 @@ impl Queue {
                  WHERE target != excluded.target OR priority != excluded.priority",
             )?;
             fill(&mut |target, priority| {
-                seeded.push(facts::key(target.kind, target.id));
+                seeded.entry(target.kind).or_default().push(target.id);
                 let json = serde_json::to_string(target).expect("target json");
                 let values = params![target.kind.name(), target.id, priority, json];
                 match insert.execute(values) {
@@ -74,7 +74,7 @@ impl Queue {
         if let Some(error) = failure {
             return Err(error.into());
         }
-        seeded.sort_unstable();
+        seeded.values_mut().for_each(|ids| ids.sort_unstable());
         remove_unseeded(&transaction, &seeded)?;
         transaction.commit()?;
         Ok(changed)
@@ -161,14 +161,19 @@ impl Queue {
     }
 }
 
-fn remove_unseeded(queue: &Connection, seeded: &[u64]) -> rusqlite::Result<()> {
+type Seeded = HashMap<Kind, Vec<u32>>;
+
+fn remove_unseeded(queue: &Connection, seeded: &Seeded) -> rusqlite::Result<()> {
     let mut select = queue.prepare("SELECT kind, id FROM queue")?;
     let rows = select.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let mut gone: Vec<(String, u32)> = Vec::new();
     for row in rows {
         let (name, id): (String, u32) = row?;
-        let key = Kind::parse(&name).map(|kind| facts::key(kind, id));
-        if key.is_some_and(|key| seeded.binary_search(&key).is_err()) {
+        let is_seeded = |kind| {
+            let ids = seeded.get(&kind);
+            ids.is_some_and(|ids| ids.binary_search(&id).is_ok())
+        };
+        if Kind::parse(&name).is_some_and(|kind| !is_seeded(kind)) {
             gone.push((name, id));
         }
     }

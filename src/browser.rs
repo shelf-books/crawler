@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -203,10 +204,44 @@ impl Browser {
     }
 }
 
+/// A killed crawler leaves its profiles behind, up to several hundred megabytes.
+pub fn remove_abandoned_profiles(directory: &Path) {
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let process = name
+            .strip_prefix("cloudflare-skip-")
+            .and_then(|rest| rest.split('-').next()?.parse::<u32>().ok());
+        if process.is_some_and(|id| !Path::new(&format!("/proc/{id}")).exists()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 impl Drop for Browser {
     fn drop(&mut self) {
         let mut child = self.child.lock().unwrap();
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removes_only_profiles_of_processes_that_ended() {
+        let own = std::process::id();
+        let directory = std::env::temp_dir().join(format!("crawler-profiles-{own}"));
+        let running = format!("cloudflare-skip-{own}-0");
+        for name in ["cloudflare-skip-4294967295-0", &running, "crawler-browser"] {
+            std::fs::create_dir_all(directory.join(name).join("Default")).unwrap();
+        }
+        remove_abandoned_profiles(&directory);
+        let left = std::fs::read_dir(&directory).unwrap().flatten();
+        let mut left: Vec<_> = left.map(|entry| entry.file_name()).collect();
+        left.sort_unstable();
+        assert_eq!(left, [running.as_str(), "crawler-browser"]);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

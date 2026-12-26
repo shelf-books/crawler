@@ -113,7 +113,6 @@ fn ranks(keys: &[(u8, f32)]) -> Vec<u32> {
 #[derive(Clone, Copy)]
 struct Best {
     id: u32,
-    rank: u32,
     row: u32,
     credit: u32,
 }
@@ -141,28 +140,7 @@ pub fn each_target(
         (edition.language, edition.popularity)
     });
     let ranks = ranks(&keys.collect::<Vec<_>>());
-    let mut books = Vec::with_capacity(rows.len());
-    let mut people = Vec::new();
-    for (row, edition) in rows.iter().enumerate() {
-        release_now(&database, row);
-        let (rank, row) = (ranks[row], row as u32);
-        books.push(Best {
-            id: edition.work,
-            rank,
-            row,
-            credit: 0,
-        });
-        for credit in read_card(cards, edition.card).credits {
-            let id = authors[credit_authors[credit as usize] as usize].number;
-            people.push(Best {
-                id,
-                rank,
-                row,
-                credit,
-            });
-        }
-    }
-    drop(ranks);
+    let rank = |best: &Best| ranks[best.row as usize];
 
     let credit_name = |credit: u32| {
         let mut cursor = Cursor(credit_names.get(credit as usize));
@@ -181,7 +159,16 @@ pub fn each_target(
         let card = read_card(cards, rows[edition.row as usize].card);
         [card.title, card.alternate]
     };
-    books.sort_unstable_by_key(|best| (best.id, best.rank, best.row));
+    let mut books = Vec::with_capacity(rows.len());
+    for (row, edition) in rows.iter().enumerate() {
+        release_now(&database, row);
+        books.push(Best {
+            id: edition.work,
+            row: row as u32,
+            credit: 0,
+        });
+    }
+    books.sort_unstable_by_key(|best| (best.id, rank(best), best.row));
     for (count, work) in books
         .chunk_by(|left, right| left.id == right.id)
         .enumerate()
@@ -221,9 +208,23 @@ pub fn each_target(
             language: language(best.row),
             links: links.into_iter().chain(isbn_links(&found[0])).collect(),
         };
-        visit(&book, i64::from(best.rank));
+        visit(&book, i64::from(rank(&best)));
     }
-    people.sort_unstable_by_key(|best| (best.id, best.rank, best.row));
+    // Each list has hundreds of megabytes, so they never exist at the same time.
+    drop(books);
+    let mut people = Vec::new();
+    for (row, edition) in rows.iter().enumerate() {
+        release_now(&database, row);
+        for credit in read_card(cards, edition.card).credits {
+            let id = authors[credit_authors[credit as usize] as usize].number;
+            people.push(Best {
+                id,
+                row: row as u32,
+                credit,
+            });
+        }
+    }
+    people.sort_unstable_by_key(|best| (best.id, rank(best), best.row));
     for (count, credits) in people
         .chunk_by(|left, right| left.id == right.id)
         .enumerate()
@@ -246,7 +247,7 @@ pub fn each_target(
             language: language(best.row),
             links: person.identifiers,
         };
-        visit(&author, i64::from(best.rank));
+        visit(&author, i64::from(rank(&best)));
     }
     Ok(())
 }

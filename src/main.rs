@@ -193,6 +193,7 @@ impl Service {
     }
 
     async fn serve(self: &Arc<Service>) {
+        browser::remove_abandoned_profiles(&std::env::temp_dir());
         let seeder = self.clone();
         tokio::spawn(async move {
             loop {
