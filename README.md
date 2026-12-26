@@ -13,10 +13,11 @@ sites for the [Shelf](https://shlf.bid) catalogue, and publishes them as static 
    release (its name in `books.json`; the directory may be a symlink that is swapped)
    is picked up within ten minutes.
 2. **Schedule.** Every catalogue work and author goes into a queue in SQLite. Order is by
-   popularity rank within each language, so the most read books of every language come
-   first. A target is crawled again after 90 days, or at once when a new catalogue
-   changes it (title, author, language or links). The whole catalogue is queued, so the
-   queue does not run dry.
+   popularity rank within each language, in steps that double, so the most read books of
+   every language come first and a new release changes few priorities. It is written in
+   small transactions, so crawling goes on meanwhile. A target is crawled again after 90
+   days, or at once when a new catalogue changes it (title, author, language or links).
+   The whole catalogue is queued, so the queue does not run dry.
 3. **Crawl.** For each target the sites listed below turn the target's links (such as
    its Wikidata item) into page URLs. Pages are fetched, parsed into entities and their
    facts, and new links found on a page (for example the Goodreads id on a Wikidata page)

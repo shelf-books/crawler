@@ -13,6 +13,9 @@ const RERUN_INCOMPLETE_AFTER: i64 = 30 * 86400;
 const RETRY_PARTIAL: i64 = 86400;
 const MAX_WAIT: Duration = Duration::from_secs(60);
 const CLAIM_BATCH: usize = 64;
+const SEED_BATCH: usize = 10_000;
+/// SQLite retries a lock every 100 ms at most, so each waiting writer gets its turn.
+const SEED_PAUSE: Duration = Duration::from_millis(150);
 const MAX_BACKOFF: Duration = Duration::from_secs(600);
 const BREAK_AFTER: u32 = 6;
 const BREAK_FOR: Duration = Duration::from_secs(3600);
@@ -48,36 +51,98 @@ impl Queue {
         &self,
         fill: impl FnOnce(&mut dyn FnMut(&Target, i64)) -> std::io::Result<()>,
     ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
-        let mut connection = self.connection.lock().unwrap();
-        let transaction = connection.transaction()?;
-        let mut changed = 0;
-        let mut failure = None;
         let mut seeded = Seeded::new();
-        {
-            let mut insert = transaction.prepare(
-                "INSERT INTO queue (kind, id, priority, target) VALUES (?, ?, ?, ?)
-                 ON CONFLICT (kind, id) DO UPDATE SET priority = excluded.priority,
-                    target = excluded.target,
-                    done = CASE WHEN target = excluded.target THEN done END
-                 WHERE target != excluded.target OR priority != excluded.priority",
-            )?;
-            fill(&mut |target, priority| {
-                seeded.entry(target.kind).or_default().push(target.id);
-                let json = serde_json::to_string(target).expect("target json");
-                let values = params![target.kind.name(), target.id, priority, json];
-                match insert.execute(values) {
-                    Ok(count) => changed += count,
-                    Err(error) => failure = Some(error),
-                }
-            })?;
-        }
-        if let Some(error) = failure {
-            return Err(error.into());
-        }
+        let mut changed = Ok(0);
+        let mut batch = Vec::with_capacity(SEED_BATCH);
+        fill(&mut |target, priority| {
+            seeded.entry(target.kind).or_default().push(target.id);
+            let json = serde_json::to_string(target).expect("target json");
+            batch.push((target.kind.name(), target.id, priority, json));
+            if batch.len() < SEED_BATCH {
+                return;
+            }
+            if let Ok(count) = changed {
+                changed = self.save(&batch).map(|more| count + more);
+            }
+            batch.clear();
+        })?;
+        let changed = changed? + self.save(&batch)?;
         seeded.values_mut().for_each(|ids| ids.sort_unstable());
-        remove_unseeded(&transaction, &seeded)?;
-        transaction.commit()?;
+        self.remove_unseeded(&seeded)?;
         Ok(changed)
+    }
+
+    fn save(&self, batch: &[Row]) -> rusqlite::Result<usize> {
+        let mut changed = 0;
+        {
+            let mut connection = self.connection.lock().unwrap();
+            let transaction = connection.transaction()?;
+            {
+                let mut insert = transaction.prepare_cached(
+                    "INSERT INTO queue (kind, id, priority, target) VALUES (?, ?, ?, ?)
+                     ON CONFLICT (kind, id) DO UPDATE SET priority = excluded.priority,
+                        target = excluded.target,
+                        done = CASE WHEN target = excluded.target THEN done END
+                     WHERE target != excluded.target OR priority != excluded.priority",
+                )?;
+                for (kind, id, priority, json) in batch {
+                    changed += insert.execute(params![kind, id, priority, json])?;
+                }
+            }
+            transaction.commit()?;
+        }
+        std::thread::sleep(SEED_PAUSE);
+        Ok(changed)
+    }
+
+    fn remove_unseeded(&self, seeded: &Seeded) -> rusqlite::Result<()> {
+        let is_seeded = |kind, id: &u32| {
+            let ids = seeded.get(&kind);
+            ids.is_some_and(|ids| ids.binary_search(id).is_ok())
+        };
+        let mut last = (String::new(), 0);
+        loop {
+            let rows = self.rows_after(&last)?;
+            let Some(end) = rows.last() else {
+                return Ok(());
+            };
+            last = end.clone();
+            let is_gone = |(name, id): &(String, u32)| {
+                Kind::parse(name).is_some_and(|kind| !is_seeded(kind, id))
+            };
+            let gone: Vec<_> = rows.into_iter().filter(is_gone).collect();
+            if !gone.is_empty() {
+                self.remove(&gone)?;
+            }
+        }
+    }
+
+    fn rows_after(&self, last: &(String, u32)) -> rusqlite::Result<Vec<(String, u32)>> {
+        let connection = self.connection.lock().unwrap();
+        let mut select = connection.prepare_cached(
+            "SELECT kind, id FROM queue WHERE (kind, id) > (?, ?)
+             ORDER BY kind, id LIMIT ?",
+        )?;
+        let values = params![last.0, last.1, SEED_BATCH as i64];
+        let rows = select.query_map(values, |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
+    fn remove(&self, gone: &[(String, u32)]) -> rusqlite::Result<()> {
+        {
+            let mut connection = self.connection.lock().unwrap();
+            let transaction = connection.transaction()?;
+            {
+                let delete = "DELETE FROM queue WHERE kind = ? AND id = ?";
+                let mut delete = transaction.prepare_cached(delete)?;
+                for (kind, id) in gone {
+                    delete.execute(params![kind, id])?;
+                }
+            }
+            transaction.commit()?;
+        }
+        std::thread::sleep(SEED_PAUSE);
+        Ok(())
     }
 
     pub fn claim(&self) -> Option<Target> {
@@ -162,27 +227,7 @@ impl Queue {
 }
 
 type Seeded = HashMap<Kind, Vec<u32>>;
-
-fn remove_unseeded(queue: &Connection, seeded: &Seeded) -> rusqlite::Result<()> {
-    let mut select = queue.prepare("SELECT kind, id FROM queue")?;
-    let rows = select.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    let mut gone: Vec<(String, u32)> = Vec::new();
-    for row in rows {
-        let (name, id): (String, u32) = row?;
-        let is_seeded = |kind| {
-            let ids = seeded.get(&kind);
-            ids.is_some_and(|ids| ids.binary_search(&id).is_ok())
-        };
-        if Kind::parse(&name).is_some_and(|kind| !is_seeded(kind)) {
-            gone.push((name, id));
-        }
-    }
-    let mut delete = queue.prepare("DELETE FROM queue WHERE kind = ? AND id = ?")?;
-    for (kind, id) in gone {
-        delete.execute(params![kind, id])?;
-    }
-    Ok(())
-}
+type Row = (&'static str, u32, i64, String);
 
 pub enum Outcome {
     Done,
@@ -362,6 +407,24 @@ mod tests {
         let connection = queue.connection.lock().unwrap();
         let left: i64 = connection.query_row(count, [], |row| row.get(0)).unwrap();
         assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn hands_out_targets_while_a_catalogue_is_read() {
+        let queue = Queue::open(":memory:");
+        let count = SEED_BATCH as u32 + 1;
+        let filled = queue.seed(|insert| {
+            (1..=count).for_each(|id| insert(&target(id, "Old"), 1));
+            assert!(queue.claim().is_some());
+            Ok(())
+        });
+        assert_eq!(filled.unwrap(), count as usize);
+
+        assert_eq!(seed(&queue, &[(target(count, "Old"), 1)]), 0);
+        let connection = queue.connection.lock().unwrap();
+        let left = "SELECT group_concat(id) FROM queue";
+        let left: String = connection.query_row(left, [], |row| row.get(0)).unwrap();
+        assert_eq!(left, count.to_string());
     }
 
     #[tokio::test(start_paused = true)]
