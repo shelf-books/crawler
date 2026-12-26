@@ -238,5 +238,9 @@
   "crypto_used_network_status": "Met",
   "crypto_used_network_justification": "The sites are requested over HTTPS. Plain HTTP is only used if a site redirects to it: https://github.com/shelf-books/crawler/blob/main/src/fetch.rs",
   "signed_releases_status": "N/A",
-  "signed_releases_justification": "There is no release yet. The release workflow signs a proof of origin for the program: https://github.com/shelf-books/crawler/blob/main/.github/workflows/release.yml"
+  "signed_releases_justification": "There is no release yet. The release workflow signs a proof of origin for the program: https://github.com/shelf-books/crawler/blob/main/.github/workflows/release.yml",
+  "know_secure_design_status": "Met",
+  "know_secure_design_justification": "The maintainer confirms knowing these principles. The crawler applies them, for example by treating every page as untrusted, refusing private addresses and with least privilege in every workflow: https://github.com/shelf-books/crawler/blob/main/.github/SECURITY.md#how-the-crawler-is-protected",
+  "know_common_errors_status": "Met",
+  "know_common_errors_justification": "The maintainer confirms knowing the common errors and how to counter them. For example, the parsers of pages are memory-safe and fuzzed on every change: https://github.com/shelf-books/crawler/pull/4"
 }
