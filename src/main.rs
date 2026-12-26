@@ -1,19 +1,7 @@
-mod browser;
-mod catalogue;
-mod crawl;
-mod dump;
-mod edits;
-mod fetch;
-mod identity;
-mod reader;
-mod schedule;
-mod sites;
-mod suspects;
-mod verify;
-
-use crawl::Crawler;
-use fetch::Fetcher;
-use schedule::Queue;
+use crawler::crawl::{self, Crawler};
+use crawler::fetch::{self, Fetcher};
+use crawler::schedule::Queue;
+use crawler::{browser, catalogue, dump, edits, reader, sites};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;

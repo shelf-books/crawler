@@ -1,5 +1,7 @@
 # Shelf crawler
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18794/badge)](https://www.bestpractices.dev/projects/18794)
+
 A polite crawler that collects facts about books, authors and series from public book
 sites for the [Shelf](https://shlf.bid) catalogue, and publishes them as static dumps.
 
@@ -324,6 +326,12 @@ Install `chromium` there for the browser fallback.
 
 Tests need no network: `cargo test`.
 
+## Contributing
+
+[Issues](https://github.com/shelf-books/crawler/issues) and pull requests are welcome: see
+[CONTRIBUTING.md](.github/CONTRIBUTING.md). Report security problems
+[privately](.github/SECURITY.md). What changed is in the [changelog](.github/CHANGELOG.md).
+
 ## License
 
-MIT
+[MIT](LICENSE)

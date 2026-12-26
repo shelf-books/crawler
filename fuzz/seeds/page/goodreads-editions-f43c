@@ -1,0 +1,23 @@
+goodreads-editions
+https://www.goodreads.com/work/editions/31?per_page=100
+
+            <div class="elementList"><div class="editionData">
+              <div class="dataRow"><a class="bookTitle" href="/book/show/77-the-glass">
+                The Glass Orchard (Hardcover)</a></div>
+              <div class="dataRow">Published March 3rd 1987
+                by Northmark House</div>
+              <div class="dataRow">Hardcover, 1,204 pages</div>
+              <div class="moreDetails">
+                <div class="dataRow"><div class="dataTitle">ISBN:</div>
+                  <div class="dataValue">9780306406157
+                  <span class="greyText">(ISBN10: 0306406152)</span></div></div>
+                <div class="dataRow"><div class="dataTitle">Edition language:</div>
+                  <div class="dataValue">English</div></div>
+              </div></div></div>
+            <div class="elementList"><div class="editionData">
+              <div class="dataRow"><a class="bookTitle" href="/book/show/78-der-garten">
+                Der gläserne Garten</a></div>
+              <div class="dataRow">Kindle Edition, 300 pages</div>
+              <div class="dataRow"><div class="dataTitle">Edition language:</div>
+                <div class="dataValue">German</div></div>
+            </div></div>

@@ -1,0 +1,6 @@
+fantlab
+https://api.fantlab.ru/autor/31/extended
+{"name": "Мира Холлоуэй", "name_orig": "Mira Holloway",
+            "birthday": "1950-05-12", "deathday": null, "sex": "f",
+            "country_name": "Нортмарк", "stat": {"workcount": "23"},
+            "sites": [{"site": "https://example.org"}]}

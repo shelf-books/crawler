@@ -1,0 +1,19 @@
+goodreads
+https://www.goodreads.com/author/show/5
+<h1><span itemprop="name">Mira Holloway</span></h1>
+            <img itemprop="image" src="https://example.org/a/5.jpg">
+            <div class="dataTitle">Born</div>
+            in Port Elva, Northmark
+            <div class="dataItem" itemprop="birthDate">May 12, 1950</div>
+            <div class="dataTitle">Genre</div><div class="dataItem">
+            <a href="/genres/fantasy">Fantasy</a> <a href="/x">...more</a></div>
+            <div class="dataTitle">Influences</div><div class="dataItem">
+            <span id="freeTextContainer1"><a title="Ida Wren"
+            href="https://www.goodreads.com/author/show/8.Ida_Wren">Ida W</a></span>
+            <span id="freeText1" style="display:none"><a title="Ida Wren"
+            href="https://www.goodreads.com/author/show/8.Ida_Wren">Ida Wren</a>,
+            <a title="Ola Brenn" href="https://www.goodreads.com/author/show/6.Ola">Ola
+            Brenn</a></span></div>
+            <span itemprop="ratingValue">4.38</span>
+            <span itemprop="ratingCount">1,204</span>
+            <a href="/author/list/5.Mira">23 distinct works</a>

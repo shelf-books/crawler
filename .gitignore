@@ -1,3 +1,5 @@
 /target
 *.db*
 /data
+/fuzz/artifacts
+/fuzz/corpus

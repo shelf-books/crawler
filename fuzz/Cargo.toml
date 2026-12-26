@@ -1,0 +1,18 @@
+[package]
+name = "crawler-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+crawler = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "page"
+path = "fuzz_targets/page.rs"
+test = false
+bench = false

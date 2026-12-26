@@ -1,0 +1,10 @@
+hardcover
+https://hardcover.app/books/the-glass-orchard#The Glass Orchard|Mira Holloway
+<div id='app' data-page="{&quot;props&quot;: {&quot;book&quot;: {&quot;title&quot;: &quot;The Glass Orchard&quot;, &quot;releaseDate&quot;: &quot;1987-03-01&quot;,
+            &quot;rating&quot;: &quot;4.1234&quot;, &quot;ratingsCount&quot;: 90, &quot;pages&quot;: 412,
+            &quot;contributions&quot;: [{&quot;author&quot;: {&quot;name&quot;: &quot;Mira Holloway&quot;,
+            &quot;slug&quot;: &quot;mira-holloway&quot;},
+            &quot;contribution&quot;: null}],
+            &quot;featuredSeries&quot;: {&quot;details&quot;: &quot;1&quot;, &quot;series&quot;: {&quot;name&quot;: &quot;Orchards&quot;,
+            &quot;slug&quot;: &quot;orchards&quot;}}, &quot;genres&quot;: [{&quot;tag&quot;: &quot;Fantasy&quot;, &quot;category&quot;: &quot;Genre&quot;,
+            &quot;count&quot;: 12}, {&quot;tag&quot;: &quot;dark&quot;, &quot;category&quot;: &quot;Mood&quot;, &quot;count&quot;: 3}]}}}"></div>

@@ -1,0 +1,56 @@
+wikidata
+https://www.wikidata.org/wiki/Q900001
+<table><tr class="wikibase-entitytermsforlanguageview">
+            <td><div class="wikibase-labelview" lang="en"><span>The Glass Orchard</span>
+            </div></td><td><div class="wikibase-descriptionview"><span>novel</span></div>
+            <div class="wikibase-labelview wb-empty"><span>No label</span></div></td>
+            <td><ul lang="en"><li class="wikibase-aliasesview-list-item">Orchard</li>
+            </ul></td></tr></table>
+            <span class="wikibase-sitelinkview-page" lang="de">
+            <a hreflang="de" href="/x">Der gläserne Garten</a></span>
+            <div class="wikibase-statementgroupview" id="P31">
+            <div class="wikibase-statementview wb-normal">
+            <div class="wikibase-statementview-mainsnak"><div class="wikibase-snakview-value"><a href="/wiki/Q7725634">literary work</a></div></div>
+            <div class="wikibase-statementview-qualifiers"></div>
+            </div></div><div class="wikibase-statementgroupview" id="P50">
+            <div class="wikibase-statementview wb-normal">
+            <div class="wikibase-statementview-mainsnak"><div class="wikibase-snakview-value"><a href="/wiki/Q900002">Mira Holloway</a></div></div>
+            <div class="wikibase-statementview-qualifiers"></div>
+            </div></div><div class="wikibase-statementgroupview" id="P577">
+            <div class="wikibase-statementview wb-normal">
+            <div class="wikibase-statementview-mainsnak"><div class="wikibase-snakview-value">3 March 1987<sup>Gregorian</sup></div></div>
+            <div class="wikibase-statementview-qualifiers"></div>
+            </div></div><div class="wikibase-statementgroupview" id="P1104">
+            <div class="wikibase-statementview wb-normal">
+            <div class="wikibase-statementview-mainsnak"><div class="wikibase-snakview-value">320</div></div>
+            <div class="wikibase-statementview-qualifiers"></div>
+            </div></div><div class="wikibase-statementgroupview" id="P18">
+            <div class="wikibase-statementview wb-normal">
+            <div class="wikibase-statementview-mainsnak"><div class="wikibase-snakview-value"><a href="/wiki/File:Glass_Orchard.jpg">x</a></div></div>
+            <div class="wikibase-statementview-qualifiers"></div>
+            </div></div><div class="wikibase-statementgroupview" id="P1476">
+            <div class="wikibase-statementview wb-normal">
+            <div class="wikibase-statementview-mainsnak"><div class="wikibase-snakview-value"><span class="wb-monolingualtext-value" lang="en">Glass</span>
+                <span>(English)</span></div></div>
+            <div class="wikibase-statementview-qualifiers"></div>
+            </div></div><div class="wikibase-statementgroupview" id="P179">
+            <div class="wikibase-statementview wb-normal">
+            <div class="wikibase-statementview-mainsnak"><div class="wikibase-snakview-value"><a href="/wiki/Q900003">Orchards</a></div></div>
+            <div class="wikibase-statementview-qualifiers"><div class="wikibase-snaklistview">
+            <a title="Property:P1545" href="/wiki/Property:P1545">x</a>
+            <div class="wikibase-snakview-value">2</div></div></div>
+            </div></div><div class="wikibase-statementgroupview" id="P166">
+            <div class="wikibase-statementview wb-normal">
+            <div class="wikibase-statementview-mainsnak"><div class="wikibase-snakview-value"><a href="/wiki/Q900004">Lantern Prize</a></div></div>
+            <div class="wikibase-statementview-qualifiers"><div class="wikibase-snaklistview">
+            <a title="Property:P585" href="/wiki/Property:P585">x</a>
+            <div class="wikibase-snakview-value">1988</div></div></div>
+            </div></div><div class="wikibase-statementgroupview" id="P166">
+            <div class="wikibase-statementview wb-normal">
+            <div class="wikibase-statementview-mainsnak"><div class="wikibase-snakview-value"><a href="/wiki/Q900006">Q900006</a></div></div>
+            <div class="wikibase-statementview-qualifiers"></div>
+            </div></div><div class="wikibase-statementgroupview" id="P2969">
+            <div class="wikibase-statementview wb-normal">
+            <div class="wikibase-statementview-mainsnak"><div class="wikibase-snakview-value"><a class="wb-external-id" href="/x">5150</a></div></div>
+            <div class="wikibase-statementview-qualifiers"></div>
+            </div></div>
