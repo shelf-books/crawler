@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 pub mod browser;
 pub mod catalogue;
 pub mod crawl;

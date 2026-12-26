@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use crate::{
     ISBN_ROW, Kind, MAGIC, REF_ROW, Row, TARGET_ROW, VERSION, isbn13, key, put_text,
     put_varint, ref_hash,

@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use crate::crawl::recheck;
 use crate::fetch::{now, open_database};
 use crate::sites::Kind;

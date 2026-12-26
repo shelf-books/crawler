@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use crate::edits::{Detached, removed};
 use crate::fetch::{Fetcher, now, open_database};
 use crate::identity::fits;

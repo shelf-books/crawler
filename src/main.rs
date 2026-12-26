@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use crawler::crawl::{self, Crawler};
 use crawler::fetch::{self, Fetcher};
 use crawler::schedule::Queue;

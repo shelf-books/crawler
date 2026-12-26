@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use crate::sites::fields::LINK;
 use crate::sites::{Entity, Kind};
 use serde::Deserialize;

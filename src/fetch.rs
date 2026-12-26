@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use crate::browser::Browser;
 use crate::schedule::{Hosts, Outcome};
 use cloudflare_skip::{Clearance, Session, with_clearance};

@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use crate::sites::{Kind, Target};
 use catalogue::database::Database;
 use catalogue::model::{AuthorRow, Details, EditionRow, Person, Records, read_card};

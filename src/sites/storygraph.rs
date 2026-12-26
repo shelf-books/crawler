@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use super::fields::*;
 use super::linked::{self, add_isbn};
 use super::{Entity, Kind, Page, Site, Target, first_text, language_code, last_segment};

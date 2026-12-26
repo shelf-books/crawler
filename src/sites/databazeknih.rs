@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use super::fields::*;
 use super::{Kind, Page, Site, Target, first_text, last_segment, linked, select, text};
 use scraper::Html;
