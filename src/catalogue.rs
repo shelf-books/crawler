@@ -110,6 +110,11 @@ fn ranks(keys: &[(u8, f32)]) -> Vec<u32> {
     ranks
 }
 
+/// Exact ranks shift with every release, which would rewrite the whole queue each time.
+fn priority(rank: u32) -> i64 {
+    i64::from(u32::BITS - rank.leading_zeros())
+}
+
 #[derive(Clone, Copy)]
 struct Best {
     id: u32,
@@ -208,7 +213,7 @@ pub fn each_target(
             language: language(best.row),
             links: links.into_iter().chain(isbn_links(&found[0])).collect(),
         };
-        visit(&book, i64::from(rank(&best)));
+        visit(&book, priority(rank(&best)));
     }
     // Each list has hundreds of megabytes, so they never exist at the same time.
     drop(books);
@@ -247,7 +252,7 @@ pub fn each_target(
             language: language(best.row),
             links: person.identifiers,
         };
-        visit(&author, i64::from(rank(&best)));
+        visit(&author, priority(rank(&best)));
     }
     Ok(())
 }
@@ -319,5 +324,11 @@ mod tests {
     fn ranks_by_popularity_within_each_language() {
         let keys = [(1, 0.5), (0, 0.1), (1, 0.9), (0, 0.7)];
         assert_eq!(ranks(&keys), [1, 1, 0, 0]);
+    }
+
+    #[test]
+    fn keeps_the_priority_of_a_slightly_shifted_rank() {
+        assert_eq!([0, 1, 2, 3, 4].map(priority), [0, 1, 2, 2, 3]);
+        assert_eq!(priority(1_500_000), priority(1_510_000));
     }
 }
