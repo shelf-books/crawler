@@ -1,0 +1,5 @@
+bookbrainz
+https://api.bookbrainz.org/1/work/25a7-e3c6
+{"bbid": "25a7-e3c6", "entityType": "Work", "languages": ["eng"],
+            "defaultAlias": {"language": "eng", "name": "The Glass Orchard",
+            "sortName": "Glass Orchard, The"}, "workType": "Novel"}

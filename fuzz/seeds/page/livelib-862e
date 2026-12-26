@@ -1,0 +1,10 @@
+livelib
+https://www.livelib.ru/author/42-mira
+<h1 class="author-bio__title">Мира Холлоуэй — о писателе</h1>
+            <ul><li class="author-bio__item">
+            <span class="author-bio__prop">Родилась:</span>
+            <span class="author-bio__value"> 12 мая 1950 г. , Тайдвик, Канада </span></li>
+            <li class="author-bio__item"><span class="author-bio__prop">Жанры:</span>
+            <a class="author-bio__value">Фэнтези</a>,
+            <a class="author-bio__value">Сказки</a>
+            </li></ul>

@@ -1,0 +1,5 @@
+bookbrainz
+https://api.bookbrainz.org/1/author/22d9-ee1e
+{"entityType": "Author", "authorType": "Person",
+            "defaultAlias": {"language": "mul", "name": "Mira Holloway"},
+            "beginDate": "+001950-05-12", "beginArea": "Tidewick"}

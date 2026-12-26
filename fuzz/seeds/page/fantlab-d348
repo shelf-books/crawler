@@ -1,0 +1,6 @@
+fantlab
+https://api.fantlab.ru/work/77/extended
+{"work_name": "Сады", "work_type_name": "cycle", "lang_code": "ee",
+            "awards": {"win": [{"award_name": "Lantern Prize", "contest_year": 1990}]},
+            "translations": [{"lang_code": "il", "translations": [{"year": 2001,
+                "titles": [{"title": "Gardens"}]}]}]}

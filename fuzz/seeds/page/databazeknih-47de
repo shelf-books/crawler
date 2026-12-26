@@ -1,0 +1,11 @@
+databazeknih
+https://www.databazeknih.cz/knihy/dilo-77
+<script type="application/ld+json">{"@type": "Book",
+            "name": "Skleněný sad",
+            "author": [{"@type": "Person", "name": "Mira Holloway"}],
+            "aggregateRating": {"ratingValue": "4.2", "ratingCount": "31"}}</script>
+            <div class="book_detail_serie_info">
+            <a class="odright_pet" href="/serie/sady-7">
+            Sady</a><span class="odright_pet odleft_pet">2. díl</span></div>
+            <a href="/zanry/fantasy-3">Fantasy</a>
+            <a href="/stitky/zahrady-9">zahrady</a>

@@ -1,0 +1,11 @@
+lubimyczytac
+https://lubimyczytac.pl/ksiazka/77/szklany-sad
+<script type="application/ld+json">{"@type": "Book",
+            "name": "Szklany sad", "aggregateRating": {"ratingValue": "7,2",
+            "ratingCount": 57}, "author": {"@type": "Person", "name": "Mira Holloway",
+            "url": "https://lubimyczytac.pl/autor/42/mira-holloway"}}</script>
+            <meta property="books:rating:value" content="7.19">
+            <div id="book-details"><dl>
+            <dt> Tytuł oryginału:</dt><dd>The Glass Orchard</dd>
+            <dt> Data wydania:</dt><dd> 1985-01-01 </dd><dt> Język:</dt><dd> polski </dd>
+            <dt> ISBN:</dt><dd> 83-00-00000-0 </dd></dl></div>

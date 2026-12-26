@@ -1,0 +1,23 @@
+fantlab
+https://api.fantlab.ru/work/12/extended
+{"work_name": "Стеклянный сад", "lang_code": "en",
+            "work_name_orig": "The Glass Orchard", "work_type_name": "novel",
+            "work_year": 1987, "rating": {"rating": "8.1", "voters": 120},
+            "val_responsecount": 9, "editions_info": {"all": 4},
+            "image": "/images/editions/big/5",
+            "authors": [{"id": 31, "name": "Мира Холлоуэй", "type": "autor"}],
+            "classificatory": {"genre_group": [{"genre_group_id": 1, "genre": [
+                {"label": "Фэнтези", "percent": 0.9, "votes": 40,
+                 "genre": [{"label": "Редкое", "percent": 0.1}]}]},
+                {"genre_group_id": 3, "genre": [{"label": "Город", "percent": 1,
+                 "votes": 7}]}]},
+            "awards": {"win": [{"award_name": "Lantern Prize", "contest_year": 1988,
+                "nomination_name": "Novel"}]},
+            "translations": [{"lang_code": "ru", "translations": [{"year": 1995,
+                "titles": [{"title": "Стеклянный сад"}],
+                "translators": [{"id": 61, "name": "Ола Бренн"}]}]}],
+            "editions_blocks": {"10": {"list": [{"isbn": "5-237-00000-2",
+                "publisher": "[pub=33]Северный дом[/pub]", "edition_id": 189,
+                "lang_code": "ru", "year": 1996, "pages": 640, "name": "Сад"},
+                {"isbn": "", "edition_id": 190, "year": 1999}]}},
+            "work_root_saga": [{"work_id": 77, "work_name": "Сады"}]}

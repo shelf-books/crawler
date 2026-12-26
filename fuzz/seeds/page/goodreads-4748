@@ -1,0 +1,32 @@
+goodreads
+https://www.goodreads.com/book/show/77
+{"pageProps": {"apolloState": {
+            "Work:kca1": {"legacyId": 31, "details": {
+                "originalTitle": "The Glass Orchard",
+                "publicationTime": 541728000000,
+                "awardsWon": [{"name": "Lantern Prize", "designation": "WINNER",
+                    "awardedAt": 573264000000, "category": "Novel"}],
+                "places": [{"name": "Port Elva", "webUrl": "/places/9"}],
+                "characters": [{"name": "Tamsin Reed",
+                    "webUrl": "https://example.org/characters/4-tamsin"}]},
+                "stats": {"averageRating": 4.1, "ratingsCount": 2001,
+                    "textReviewsCount": 140}},
+            "Series:s1": {"title": "Orchards", "webUrl": "https://example.org/s/88-x"},
+            "Contributor:c1": {"name": "Mira Holloway",
+                "webUrl": "https://example.org/author/show/5.Mira",
+                "works": {"totalCount": 12}},
+            "Contributor:c2": {"name": "Ola Brenn",
+                "webUrl": "https://example.org/author/show/6.Ola"},
+            "Book:b1": {"legacyId": 77, "webUrl": "https://example.org/book/show/77",
+                "titleComplete": "The Glass Orchard (Orchards, #1)",
+                "imageUrl": "https://example.org/cover/77.jpg",
+                "details": {"numPages": 320, "isbn13": "9780000000002",
+                    "language": {"name": "English"}, "publicationTime": 1029394800000},
+                "primaryContributorEdge": {"node": {"__ref": "Contributor:c1"},
+                    "role": "Author"},
+                "secondaryContributorEdges": [{"node": {"__ref": "Contributor:c2"},
+                    "role": "Translator"}],
+                "bookGenres": [{"genre": {"name": "Fantasy",
+                    "webUrl": "https://example.org/genres/fantasy"}}],
+                "bookSeries": [{"userPosition": "1", "series": {"__ref": "Series:s1"}}]}
+        }}}

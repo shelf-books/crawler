@@ -8,7 +8,8 @@ license = "MIT"
 publish = false
 
 [workspace]
-members = ["facts"]
+members = ["facts", "fuzz"]
+default-members = [".", "facts"]
 
 [dependencies]
 facts = { path = "facts" }

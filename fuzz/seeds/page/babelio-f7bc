@@ -1,0 +1,5 @@
+babelio
+https://www.babelio.com/livres/wd/77
+<script type="application/ld+json">{"@graph": [{"@type": "Book",
+            "name": "Le Verger de verre", "genre": ["Fantastique"], "numberOfPages": 412,
+            "datePublished": "1987-08-01"}]}</script>
