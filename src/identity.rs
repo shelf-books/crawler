@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use crate::sites::fields::*;
 use crate::sites::{Entity, Kind, Page, Target};
 use std::collections::HashMap;

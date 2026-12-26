@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use crate::dump::Line;
 use facts::{Kind, Reader};
 use std::io;

@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 #![no_main]
 
 use crawler::sites::{Site, all};

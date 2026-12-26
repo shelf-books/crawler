@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use crate::sites::fields::*;
 use crate::sites::{Kind, LANGUAGES, all};
 use facts::{Fact, Row, isbn13};

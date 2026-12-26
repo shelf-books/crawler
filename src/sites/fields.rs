@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 pub const TITLE: &str = "title";
 pub const ALT_TITLE: &str = "alt_title";
 pub const ORIGINAL_TITLE: &str = "original_title";

@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::File;

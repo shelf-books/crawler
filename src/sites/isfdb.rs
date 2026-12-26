@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use super::fields::*;
 use super::{Entity, Kind, Page, Site, Target, clean, language_code};
 use super::{query_id, select, year_in};

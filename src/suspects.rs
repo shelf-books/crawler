@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use crate::sites::fields::*;
 use facts::{Fact, Kind, Row};
 use rusqlite::Connection;

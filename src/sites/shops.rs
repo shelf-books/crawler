@@ -1,3 +1,6 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
 use super::fields::*;
 use super::linked::{list, objects, string};
 use super::{Entity, Kind, Page, Site, Target, select};
