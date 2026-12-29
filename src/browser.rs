@@ -210,11 +210,17 @@ impl Browser {
 /// A killed crawler leaves its profiles behind, up to several hundred megabytes.
 pub fn remove_abandoned_profiles(directory: &Path) {
     for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let process = name
-            .strip_prefix("cloudflare-skip-")
-            .and_then(|rest| rest.split('-').next()?.parse::<u32>().ok());
-        if process.is_some_and(|id| !Path::new(&format!("/proc/{id}")).exists()) {
+        let is_temporary = entry.file_name().to_string_lossy().starts_with(".tmp");
+        // Chromium links this to <host>-<process>.
+        let lock = std::fs::read_link(entry.path().join("SingletonLock"));
+        let lock = lock.unwrap_or_default().to_string_lossy().into_owned();
+        let process = lock
+            .rsplit('-')
+            .next()
+            .and_then(|id| id.parse::<u32>().ok());
+        let has_ended =
+            process.is_some_and(|id| !Path::new(&format!("/proc/{id}")).exists());
+        if is_temporary && has_ended {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -236,15 +242,24 @@ mod tests {
     fn removes_only_profiles_of_processes_that_ended() {
         let own = std::process::id();
         let directory = std::env::temp_dir().join(format!("crawler-profiles-{own}"));
-        let running = format!("cloudflare-skip-{own}-0");
-        for name in ["cloudflare-skip-4294967295-0", &running, "crawler-browser"] {
-            std::fs::create_dir_all(directory.join(name).join("Default")).unwrap();
+        let ended = u32::MAX;
+        let profiles = [
+            (".tmpended", ended),
+            (".tmprunning", own),
+            ("crawler-browser", ended),
+        ];
+        for (name, process) in profiles {
+            let profile = directory.join(name);
+            std::fs::create_dir_all(&profile).unwrap();
+            let lock = format!("host-1-{process}");
+            std::os::unix::fs::symlink(lock, profile.join("SingletonLock")).unwrap();
         }
+        std::fs::create_dir_all(directory.join(".tmpother")).unwrap();
         remove_abandoned_profiles(&directory);
         let left = std::fs::read_dir(&directory).unwrap().flatten();
         let mut left: Vec<_> = left.map(|entry| entry.file_name()).collect();
         left.sort_unstable();
-        assert_eq!(left, [running.as_str(), "crawler-browser"]);
+        assert_eq!(left, [".tmpother", ".tmprunning", "crawler-browser"]);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

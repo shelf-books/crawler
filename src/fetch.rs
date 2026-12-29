@@ -770,7 +770,6 @@ const MARKERS: [&str; 2] = ["_cf_chl_opt", "<title>Just a moment"];
 pub struct Clearances {
     enabled: bool,
     client: Client,
-    session: Session,
     database: Mutex<Connection>,
     protected: Mutex<HashSet<String>>,
 }
@@ -809,7 +808,6 @@ impl Clearances {
             .expect("protected hosts");
         Clearances {
             enabled: !program.is_empty(),
-            session: Session::with_client(client.clone()),
             client,
             database: Mutex::new(connection),
             protected: Mutex::new(protected),
@@ -842,14 +840,17 @@ impl Clearances {
             return None;
         }
         let host = host(url);
-        if self.session.clearance(&host).is_none()
-            && let Some(stored) = self.stored(&host)
-        {
-            self.session.insert(&host, stored);
+        let session = Session::with_client(self.client.clone());
+        if let Some(stored) = self.stored(&host) {
+            session.insert(&host, stored);
         }
-        let page = self.session.get(url).await.ok()?;
-        if let Some(clearance) = self.session.clearance(&host) {
-            self.store(&host, &clearance);
+        let page = session.get(url).await;
+        let clearance = session.clearance(&host);
+        // Closes the browser, or the solved page keeps running in it. Waits for its end.
+        tokio::task::spawn_blocking(move || drop(session));
+        let page = page.ok()?;
+        if let Some(clearance) = &clearance {
+            self.store(&host, clearance);
         }
         if page.status >= 400 {
             return None;
@@ -858,12 +859,12 @@ impl Clearances {
             return Some(page.body);
         }
         tokio::time::sleep(CLEARANCE_DELAY).await;
-        self.raw(url, &host).await
+        self.raw(url, clearance).await
     }
 
-    async fn raw(&self, url: &str, host: &str) -> Option<String> {
+    async fn raw(&self, url: &str, clearance: Option<Clearance>) -> Option<String> {
         let request = self.client.get(url);
-        let request = match self.session.clearance(host) {
+        let request = match clearance {
             Some(clearance) => with_clearance(request, &clearance),
             None => request,
         };
