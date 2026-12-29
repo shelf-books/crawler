@@ -14,7 +14,7 @@ default-members = [".", "facts"]
 [dependencies]
 facts = { path = "facts" }
 catalogue = { git = "https://github.com/shelf-books/catalogue" }
-cloudflare-skip = "1.0.1"
+cloudflare-skip = "1.1"
 encoding_rs = "0.8"
 flate2 = "1.1"
 futures = "0.3"
