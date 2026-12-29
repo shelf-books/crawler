@@ -3,7 +3,7 @@
 
 use crate::browser::Browser;
 use crate::schedule::{Hosts, Outcome};
-use cloudflare_skip::{Clearance, Session, with_clearance};
+use cloudflare_skip::{Clearance, Error, Session, with_clearance};
 use encoding_rs::WINDOWS_1252;
 use flate2::Compression;
 use flate2::read::GzDecoder;
@@ -765,6 +765,7 @@ pub fn blocks(rule: &str, path: &str) -> bool {
 }
 
 const CLEARANCE_DELAY: Duration = Duration::from_secs(3);
+const UNSOLVED_FOR: Duration = Duration::from_secs(6 * 3600);
 const MARKERS: [&str; 2] = ["_cf_chl_opt", "<title>Just a moment"];
 
 pub struct Clearances {
@@ -772,6 +773,7 @@ pub struct Clearances {
     client: Client,
     database: Mutex<Connection>,
     protected: Mutex<HashSet<String>>,
+    unsolved_until: Mutex<HashMap<String, Instant>>,
 }
 
 pub fn cloudflare_challenge(
@@ -811,6 +813,7 @@ impl Clearances {
             client,
             database: Mutex::new(connection),
             protected: Mutex::new(protected),
+            unsolved_until: Mutex::default(),
         }
     }
 
@@ -840,6 +843,9 @@ impl Clearances {
             return None;
         }
         let host = host(url);
+        if self.is_unsolved(&host) {
+            return None;
+        }
         let session = Session::with_client(self.client.clone());
         if let Some(stored) = self.stored(&host) {
             session.insert(&host, stored);
@@ -848,6 +854,9 @@ impl Clearances {
         let clearance = session.clearance(&host);
         // Closes the browser, or the solved page keeps running in it. Waits for its end.
         tokio::task::spawn_blocking(move || drop(session));
+        if matches!(page, Err(Error::Timeout)) {
+            self.leave_alone(&host);
+        }
         let page = page.ok()?;
         if let Some(clearance) = &clearance {
             self.store(&host, clearance);
@@ -860,6 +869,20 @@ impl Clearances {
         }
         tokio::time::sleep(CLEARANCE_DELAY).await;
         self.raw(url, clearance).await
+    }
+
+    /// A failed solve costs half a minute of processor time, and the next one fails too.
+    fn leave_alone(&self, host: &str) {
+        let until = Instant::now() + UNSOLVED_FOR;
+        let mut unsolved_until = self.unsolved_until.lock().unwrap();
+        unsolved_until.insert(host.into(), until);
+    }
+
+    fn is_unsolved(&self, host: &str) -> bool {
+        let unsolved_until = self.unsolved_until.lock().unwrap();
+        unsolved_until
+            .get(host)
+            .is_some_and(|until| Instant::now() < *until)
     }
 
     async fn raw(&self, url: &str, clearance: Option<Clearance>) -> Option<String> {
@@ -997,6 +1020,9 @@ mod tests {
         };
         reopened.store("books.example.org", &clearance);
         assert_eq!(reopened.stored("books.example.org"), Some(clearance));
+        reopened.leave_alone("books.example.org");
+        assert!(reopened.is_unsolved("books.example.org"));
+        assert!(!reopened.is_unsolved("other.example.org"));
         std::fs::remove_file(&database).ok();
     }
 
