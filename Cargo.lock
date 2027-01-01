@@ -134,13 +134,14 @@ dependencies = [
 [[package]]
 name = "books"
 version = "0.1.0"
-source = "git+https://github.com/shelf-books/catalogue#3ac4e55167ad6586d89f3e90e224b05ae4aea298"
+source = "git+https://github.com/shelf-books/catalogue#e3a3dddaf9430395ec9f06dc9cc9f7eeda5ce028"
 dependencies = [
  "bytemuck",
  "libc",
  "serde",
  "serde_json",
  "unicode-normalization",
+ "windows-sys 0.61.2",
  "zstd",
 ]
 
@@ -200,7 +201,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "catalogue"
 version = "0.1.0"
-source = "git+https://github.com/shelf-books/catalogue#3ac4e55167ad6586d89f3e90e224b05ae4aea298"
+source = "git+https://github.com/shelf-books/catalogue#e3a3dddaf9430395ec9f06dc9cc9f7eeda5ce028"
 dependencies = [
  "books",
  "bytemuck",
@@ -572,7 +573,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1593,7 +1594,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1801,7 +1802,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.101.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1858,7 +1859,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2211,7 +2212,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
